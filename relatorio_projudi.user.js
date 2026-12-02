@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.66
+// @version      26.67
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5217,11 +5217,42 @@
     // "Status:" do cabeçalho do processo (o texto em vermelho — ex. "ARQUIVADO",
     // "SUSPENSO OU SOBRESTADO"), confirmado no .mhtml real de processo.do. Por regex sobre
     // o HTML (não DOMParser) — só precisa desse único campo.
+    //
+    // Relato do usuário (log real, v26.66): a regex abaixo, calibrada na única página de
+    // processo da amostra, achou o Status em 8 de 57 processos — nos outros a página veio
+    // completa (título = número do processo) mas com o trecho em outro formato. Por isso,
+    // se a regex falhar, lê como DOM (DOMParser, mesmo recurso do Formulário de Risco):
+    // a linha cuja 1ª célula é "Status:" em table#informacoesProcessuais e, de reserva,
+    // o primeiro texto em vermelho dessa tabela.
     function extrairStatusProcessoDeHtml(html) {
         const txt = String(html || '');
         const ini = txt.indexOf('informacoesProcessuais');
-        const m = /<label>\s*Status:?\s*<\/label>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i.exec(ini >= 0 ? txt.slice(ini) : txt);
-        return m ? norm(m[1].replace(/<[^>]+>/g, ' ')) : '';
+        const m = /<label[^>]*>\s*Status\s*:?\s*<\/label>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i.exec(ini >= 0 ? txt.slice(ini) : txt);
+        const porRegex = m ? norm(m[1].replace(/<[^>]+>/g, ' ')) : '';
+        if (porRegex) return porRegex;
+        if (typeof DOMParser === 'undefined') return '';
+        const doc = new DOMParser().parseFromString(txt, 'text/html');
+        const tabela = doc.getElementById('informacoesProcessuais');
+        for (const raiz of [tabela, doc].filter(Boolean)) {
+            for (const tr of raiz.querySelectorAll('tr')) {
+                const cels = [...tr.children].filter(c => /^t[dh]$/i.test(c.tagName));
+                if (cels.length < 2 || !/^status\s*:?$/i.test(norm(cels[0].textContent))) continue;
+                const valor = norm(cels[1].textContent);
+                if (valor) return valor;
+            }
+        }
+        const vermelho = tabela && [...tabela.querySelectorAll('span, font, em, b, strong')]
+            .find(el => /red|#f00\b|#ff0000|rgb\(\s*255\s*,\s*0\s*,\s*0/i.test((el.getAttribute('style') || '') + ' ' + (el.getAttribute('color') || '') + ' ' + (el.className || '')) && norm(el.textContent));
+        return vermelho ? norm(vermelho.textContent) : '';
+    }
+    // Trecho do HTML perto do "Status" (ou do início da tabela de informações), para o
+    // log de diagnóstico quando nem o DOM achou o campo.
+    function trechoDiagnosticoStatus(html) {
+        const txt = String(html || '');
+        const base = Math.max(0, txt.indexOf('informacoesProcessuais'));
+        const rel = txt.slice(base).search(/status/i);
+        const i = rel >= 0 ? base + rel : base;
+        return txt.slice(Math.max(0, i - 300), i + 500).replace(/\s+/g, ' ');
     }
 
     // Pedido do usuário: o critério de "medida ativa" é a coluna "Status da Transação
@@ -5233,6 +5264,7 @@
     function ehAnppArquivado(d) { return ehAnppComCondicaoAtiva(d) && /\barquivado\b/i.test((d && d.statusProcesso) || ''); }
     function ehArquivadoProvisoriamente(d) { return /arquivado\s+provisoriamente/i.test((d && d.statusProcesso) || ''); }
 
+    let diagnosticosStatusAnpp = 0;
     async function buscarStatusProcesso(url) {
         const resp = await fetch(url, { credentials: 'same-origin' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -5243,7 +5275,12 @@
             // Diagnóstico: o que veio no lugar da página do processo (link _tj vencido,
             // sessão expirada, tela de erro...).
             const titulo = norm(((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html) || [])[1]) || '(sem título)');
-            throw new Error(`campo "Status" não encontrado na resposta (${html.length} caracteres, título "${titulo}", url final ${resp.url || url})`);
+            // Só nas 2 primeiras falhas da rodada (o trecho é longo).
+            if (diagnosticosStatusAnpp < 2) {
+                diagnosticosStatusAnpp++;
+                logPainelAviso(`[Projudi ANPP Arquivados] DIAGNÓSTICO DO STATUS — "informacoesProcessuais" ${html.includes('informacoesProcessuais') ? 'presente' : 'AUSENTE'}; trecho: ${trechoDiagnosticoStatus(html)}`);
+            }
+            throw new Error(`campo "Status" não encontrado na resposta (${html.length} caracteres, título "${titulo}")`);
         }
         return status;
     }
@@ -5274,6 +5311,7 @@
         // v26.61-65 criava os "trabalhadores" assim, nenhum rodava e a análise concluía
         // "0 arquivados" no mesmo segundo, sem consultar nada (relato do usuário).
         let falhas = 0, sucessos = 0, interrompido = false;
+        diagnosticosStatusAnpp = 0;
         for (let i = 0; i < pendentes.length; i++) {
             const d = pendentes[i];
             store.setItem(p + 'ts', String(Date.now())); // evita falso travamento no watchdog
