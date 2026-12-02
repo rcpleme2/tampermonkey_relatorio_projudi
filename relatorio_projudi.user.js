@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.63
+// @version      26.64
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -14326,10 +14326,12 @@
         const kY = yLinha + 7;
         const kH = 28;
         const kW = (uw - gap) / 2;
-        desenharCard(doc, m, kY, kW, kH, 'Feitos arquivados com medidas ativas', String(r.length), [], true, COR.vermelho, COR.vermelho);
         // Pedido do usuário: card separado para "ARQUIVADO PROVISORIAMENTE" (já incluídos
-        // no total acima), só quando houver algum.
+        // no total acima), só quando houver algum. Sozinho, o card do total fica
+        // centralizado na página (pedido do usuário).
         const provisorios = r.filter(ehArquivadoProvisoriamente).length;
+        const xTotal = provisorios > 0 ? m : m + (uw - kW) / 2;
+        desenharCard(doc, xTotal, kY, kW, kH, 'Feitos arquivados com medidas ativas', String(r.length), [], true, COR.vermelho, COR.vermelho);
         if (provisorios > 0) {
             desenharCard(doc, m + kW + gap, kY, kW, kH, 'Arquivados provisoriamente', String(provisorios), [], true, COR.ambar);
         }
