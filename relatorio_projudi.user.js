@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.72
+// @version      26.73
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5149,7 +5149,10 @@
     const PARAGRAFOS_OBSERVACAO_ANPP_ARQUIVADOS = [
         'A secretaria deverá revisar os processos de ANPP arquivados com medidas ativas e providenciar as correções necessárias.',
     ];
-    const LIMITE_TABELA_ANPP_ARQUIVADOS = 15;
+    // 25 (pedido do usuário): medido no gerador real — cabem 28 com nomes de 1 linha (o
+    // caso da listagem real) e 19 se todos quebrarem em 2; 25 deixa folga para a seção
+    // (cards + tabela + observação) caber numa folha só.
+    const LIMITE_TABELA_ANPP_ARQUIVADOS = 25;
 
     // Linha da tabela (9 <td> diretos, mesma estrutura de extrairLinhaTransacaoPenal):
     // guarda também o href do processo (tds[0] a.link) — é por ele que a análise oculta
