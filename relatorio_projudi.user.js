@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.60
+// @version      26.61
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5132,6 +5132,164 @@
         linha: LINHA_TRANSACAO_PENAL_XLSX,
         pdf: pdfTransacaoPenal('Suspensão Condicional do Processo — Ativas, Processo Ativo', 'Suspensões condicionais do processo ativas em processos ativos'),
     };
+
+    // ── ANPPs Arquivados com Medidas Ativas (execução de ANPP) ──────────────────────
+    // Pedido do usuário: mesma tela buscaTransacaoPenal.do (Processos > Busca >
+    // Condições/Suspensões/Substituições), Tipo "Condição de Não Persecução Penal"
+    // (value "B"), Status "ATIVA" — reaproveita o gate/automação dos tipos acima (ver
+    // TIPO_POR_CHAVE_TRANSACAO/gateTransacaoPenal). A lista em si NÃO diz se o processo
+    // está arquivado (a coluna "Status da Transação Penal" é da condição, não do
+    // processo), por isso, terminada a paginação, cada processo é aberto em segundo plano
+    // (fetch same-origin, sem navegar — "de forma oculta") e lido o "Status:" em vermelho
+    // do cabeçalho do processo (table#informacoesProcessuais). Só ficam gravados os
+    // ARQUIVADOS — é a pendência que a secretaria precisa corrigir (medida ativa em
+    // processo já arquivado). situacaoProcesso 'todos': com "Ativos" o Projudi já
+    // excluiria justamente os arquivados.
+    const TITULO_ANPP_ARQUIVADOS = 'ANPPs Arquivados com Medidas Ativas';
+    const PARAGRAFOS_OBSERVACAO_ANPP_ARQUIVADOS = [
+        'A secretaria deverá revisar os processos de ANPP arquivados com medidas ativas e providenciar as correções necessárias.',
+    ];
+    const LIMITE_TABELA_ANPP_ARQUIVADOS = 15;
+    const CONCORRENCIA_ANALISE_ANPP = 3;
+
+    // Linha da tabela (9 <td> diretos, mesma estrutura de extrairLinhaTransacaoPenal):
+    // guarda também o href do processo (tds[0] a.link) — é por ele que a análise oculta
+    // abre o processo. "Status: ATIVA" da busca é o da CONDIÇÃO (coluna "Status da
+    // Transação Penal"), não de cada medida — na amostra real há condições ativas com
+    // todas as medidas NÃO CUMPRIDA. Por isso guarda TODAS as medidas da tabela aninhada
+    // (tds[5]) com o status de cada uma, ex. "Comparecimento em juízo (ATIVA)".
+    function extrairLinhaAnppArquivados(tds, atuacao) {
+        if (tds.length < 9) return null;
+        const processoBruto = textoCelula(tds[0]);
+        const processo = (processoBruto.match(/\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/) || [processoBruto])[0];
+        if (!processo) return null;
+        const link = tds[0].querySelector('a[href*="processo.do"]') || tds[0].querySelector('a[href]');
+        const medidas = [];
+        (tds[5] ? [...tds[5].querySelectorAll('tr')] : []).forEach(tr => {
+            const c = tr.querySelectorAll('td');
+            if (c.length < 2) return;
+            const nome = norm(c[0].textContent);
+            const item = nome && `${nome} (${textoCelula(c[1]) || 'sem status'})`;
+            if (item && !medidas.includes(item)) medidas.push(item);
+        });
+        return {
+            processo,
+            url: link ? link.href : '',
+            nomeParte: textoCelula(tds[1]),
+            classe: textoCelula(tds[3]),
+            medidas: medidas.join('; '),
+            dataInicio: textoCelula(tds[6]),
+            statusCondicao: textoCelula(tds[8]),
+            statusProcesso: '',
+            atuacao: atuacao || '',
+            competencia: competenciaDe(atuacao),
+        };
+    }
+
+    // "Status:" do cabeçalho do processo (o texto em vermelho — ex. "ARQUIVADO",
+    // "SUSPENSO OU SOBRESTADO"), confirmado no .mhtml real de processo.do. Por regex sobre
+    // o HTML (não DOMParser) — só precisa desse único campo.
+    function extrairStatusProcessoDeHtml(html) {
+        const txt = String(html || '');
+        const ini = txt.indexOf('informacoesProcessuais');
+        const m = /<label>\s*Status:?\s*<\/label>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i.exec(ini >= 0 ? txt.slice(ini) : txt);
+        return m ? norm(m[1].replace(/<[^>]+>/g, ' ')) : '';
+    }
+
+    // Só conta o que a análise oculta confirmou como arquivado — linhas ainda não
+    // analisadas (análise interrompida por navegação/reload) nunca entram no relatório.
+    function ehAnppArquivado(d) { return /\barquivado\b/i.test((d && d.statusProcesso) || ''); }
+
+    async function buscarStatusProcesso(url) {
+        const resp = await fetch(url, { credentials: 'same-origin' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        // O Projudi responde em windows-1252 (acentos em "Status" de outros valores).
+        const html = new TextDecoder('windows-1252').decode(await resp.arrayBuffer());
+        const status = extrairStatusProcessoDeHtml(html);
+        if (!status) throw new Error('campo "Status" não encontrado (sessão expirada?)');
+        return status;
+    }
+
+    // cfg.aoTerminarColeta: paginação terminou — abre cada processo ainda não analisado
+    // (sem statusProcesso) em segundo plano, CONCORRENCIA_ANALISE_ANPP por vez, e regrava
+    // os dados só com os arquivados (pagina_0). Registros já analisados numa coleta
+    // anterior (outra unidade da automação) vêm com statusProcesso e são mantidos.
+    async function analisarAnppArquivadosEAvancar() {
+        const cfg = CFG_ANPP_ARQUIVADOS;
+        const p = cfg.prefixo;
+        const todos = await lerDadosDe(p);
+        const pendentes = todos.filter(d => !d.statusProcesso);
+        logPainel(`[Projudi ANPP Arquivados] analisando em segundo plano o status de ${pendentes.length} processo(s) com medidas ativas`);
+        let feitos = 0, falhas = 0, proximo = 0;
+        const trabalhador = async () => {
+            while (proximo < pendentes.length) {
+                const d = pendentes[proximo++];
+                for (let tentativa = 1; tentativa <= 2 && !d.statusProcesso; tentativa++) {
+                    try {
+                        if (!d.url) throw new Error('sem link do processo');
+                        d.statusProcesso = await buscarStatusProcesso(d.url);
+                    } catch (err) {
+                        if (tentativa === 2) {
+                            falhas++;
+                            logPainelAviso(`[Projudi ANPP Arquivados] não foi possível verificar ${d.processo}: ${err.message}`);
+                        }
+                    }
+                }
+                feitos++;
+                store.setItem(p + 'ts', String(Date.now())); // evita falso travamento no watchdog
+                atualizarStatus(`Analisando processos em segundo plano: ${feitos} de ${pendentes.length}...`);
+            }
+        };
+        await Promise.all(Array.from({ length: CONCORRENCIA_ANALISE_ANPP }, trabalhador));
+
+        const arquivados = todos.filter(ehAnppArquivado);
+        const nPaginas = parseInt(store.getItem(p + 'num_paginas') || '0', 10);
+        for (let i = 1; i < nPaginas; i++) {
+            try { await idbDelete(p + 'pagina_' + i); } catch (e) { /* ignora */ }
+            store.removeItem(p + 'pagina_' + i);
+        }
+        await idbSet(p + 'pagina_0', arquivados);
+        store.setItem(p + 'num_paginas', '1');
+        store.setItem(p + 'total_registros', String(arquivados.length));
+        store.setItem(p + 'analisados', String(parseInt(store.getItem(p + 'analisados') || '0', 10) + pendentes.length));
+        store.setItem(p + 'coletado', '1');
+        const msgFalhas = falhas ? ` — ${falhas} não verificado(s), ver log` : '';
+        atualizarStatus(`Análise concluída: ${arquivados.length} ANPP(s) arquivado(s) com medidas ativas${msgFalhas}.`);
+        logPainel(`[Projudi ANPP Arquivados] ${pendentes.length} analisado(s), ${arquivados.length} arquivado(s) no total acumulado${msgFalhas}`);
+        avancarAutomacao(cfg);
+    }
+
+    const CFG_ANPP_ARQUIVADOS = {
+        prefixo: 'projudi_anpparquivados_',
+        // "Zero arquivados" só é informação útil onde há ANPP com medida ativa (a busca
+        // achou processos para analisar) — em vara criminal sem ANPP a seção não aparece.
+        get mostrarSeVazio() { return parseInt(store.getItem(this.prefixo + 'analisados') || '0', 10) > 0; },
+        situacaoProcesso: 'todos',
+        semIteracaoMotivo: true,
+        detecta: () => !!tabelaTransacaoPenal() && tipoTransacaoPenalSelecionado() === 'B',
+        minTds: 9,
+        usaAtuacao: false,
+        aoTerminarColeta: analisarAnppArquivadosEAvancar,
+        nomeArquivo: 'anpp_arquivados_medidas_ativas_projudi',
+        rotulos: rotulosTransacaoPenal('ANPPs Arquivados'),
+        cabecalhos: ['Processo', 'Investigado', 'Classe Processual', 'Medidas (status)', 'Data de Início', 'Status da Condição', 'Status do Processo'],
+        larguras: [{ wch: 26 }, { wch: 34 }, { wch: 30 }, { wch: 40 }, { wch: 14 }, { wch: 18 }, { wch: 20 }],
+        extrai: extrairLinhaAnppArquivados,
+        linha: (d) => [d.processo, d.nomeParte, d.classe, d.medidas, d.dataInicio, d.statusCondicao, d.statusProcesso],
+        pdfCustom: (dados) => gerarPDFAnppArquivados(dados.filter(ehAnppArquivado)),
+        pdf: {
+            titulo: TITULO_ANPP_ARQUIVADOS,
+            dataCampo: 'dataInicio',
+            processoCampo: 'processo',
+            colunas: [
+                { header: 'Processo', width: 36, get: (d) => d.processo },
+                { header: 'Investigado', width: 38, get: (d) => d.nomeParte },
+                { header: 'Medidas (status)', width: 56, get: (d) => d.medidas },
+                { header: 'Data de Início', width: 18, get: (d) => d.dataInicio },
+                { header: 'Status do Processo', width: 24, get: (d) => d.statusProcesso },
+            ],
+        },
+    };
     // Mapa "key do item de fila" -> valor do <select id="tipo"> — mesmo esquema de
     // STATUS_POR_CHAVE_MANDADO/cfgMandadoPorChave acima. As variantes "...ativos" têm o
     // MESMO valor de Tipo — o que muda é cfg.situacaoProcesso (ver cfgTransacaoPenalPorChave).
@@ -5140,11 +5298,13 @@
         suspcondprocesso: 'S',
         transacaopenalativos: 'T',
         suspcondprocessoativos: 'S',
+        anpparquivados: 'B',
     };
     function cfgTransacaoPenalPorChave(chave) {
         if (chave === 'suspcondprocesso') return CFG_SUSPENSAO_COND_PROCESSO;
         if (chave === 'transacaopenalativos') return CFG_TRANSACAO_PENAL_ATIVOS;
         if (chave === 'suspcondprocessoativos') return CFG_SUSPENSAO_COND_PROCESSO_ATIVOS;
+        if (chave === 'anpparquivados') return CFG_ANPP_ARQUIVADOS;
         return CFG_TRANSACAO_PENAL;
     }
 
@@ -7095,6 +7255,7 @@
             store.removeItem(KEY_ATUACOES);
             store.removeItem(cfg.prefixo + 'total_identificado');
             store.removeItem(cfg.prefixo + 'total_identificado_por_unidade');
+            if (cfg === CFG_ANPP_ARQUIVADOS) store.removeItem(cfg.prefixo + 'analisados');
             if (cfg === CFG_JUNTADAS) {
                 ['urgencia', 'para_realizar', 'outros_indicadores'].forEach(c => {
                     store.removeItem(cfg.prefixo + c);
@@ -10203,6 +10364,15 @@
                 montarTabela: (doc, dados, comIndice) => montarTabelaGenerico(doc, dados, CFG_CAMPOS_OBRIGATORIOS_VD, comIndice),
             };
         }
+        if (cfg === CFG_ANPP_ARQUIVADOS) {
+            return {
+                rotulo: TITULO_ANPP_ARQUIVADOS,
+                // Tabela (15 primeiros) embutida no resumo — sem passo de tabela separado
+                // (ver secaoTemTabela).
+                montarResumo: (doc, dados, primeira, comIndice, rotuloBloco) => montarResumoAnppArquivados(doc, dados, primeira, comIndice, rotuloBloco),
+                montarTabela: null,
+            };
+        }
         if (cfg === CFG_REAVALIACAO_PRISAO_PROVISORIA) {
             return {
                 rotulo: TITULO_REAVALIACAO_PRISAO_PROVISORIA,
@@ -10761,6 +10931,8 @@
         // (pedido do usuário: sem página de tabela separada ao final) — nunca entra no
         // passo de tabela separado.
         if (s.cfgOriginal === CFG_ARQUIVADOS_SALDO) return false;
+        // ANPPs Arquivados com Medidas Ativas: tabela dos 15 primeiros dentro do resumo.
+        if (s.cfgOriginal === CFG_ANPP_ARQUIVADOS) return false;
         // Suspensos (indeterminado), Suspensos com Prazo e Em Instância Recursal também
         // passaram a desenhar a tabela discriminada dentro do próprio resumo (mesmo
         // pedido do usuário acima) — sem página de tabela separada.
@@ -11025,6 +11197,7 @@
         const secaoReavaliacaoPrisaoProvisoria = secoes.find(s => s.cfgOriginal === CFG_REAVALIACAO_PRISAO_PROVISORIA);
         const secaoPrisoes = secoes.find(s => s.cfgOriginal === CFG_PRISOES);
         const secaoCamposObrigatoriosVD = secoes.find(s => s.cfgOriginal === CFG_CAMPOS_OBRIGATORIOS_VD);
+        const secaoAnppArquivados = secoes.find(s => s.cfgOriginal === CFG_ANPP_ARQUIVADOS);
         const secaoAcolhidos = secoes.find(s => s.cfgOriginal === CFG_ACOLHIDOS);
         const secaoInternados = secoes.find(s => s.cfgOriginal === CFG_INTERNADOS);
         const secaoPrisoesAlimentos = secoes.find(s => s.cfgOriginal === CFG_PRISOES_ALIMENTOS);
@@ -11666,6 +11839,18 @@
                 indicador: `${secaoCamposObrigatoriosVD.dados.length} processo(s)`,
                 detalhamento: prejudicado ? `${prejudicado} · ${detalheAntigo}` : detalheAntigo,
                 situacaoLabel: prejudicado ? 'Não Encontrado' : '', corTexto: prejudicado ? COR.ambar : '', semSituacao: !prejudicado, cfgOriginal: CFG_CAMPOS_OBRIGATORIOS_VD,
+            });
+        }
+        // "ANPPs Arquivados com Medidas Ativas" — mesma ordem de REPORTS_AUTOMACAO.
+        if (secaoAnppArquivados) {
+            const antigo = acharMaisAntigo(secaoAnppArquivados.dados, 'dataInicio');
+            const prejudicado = prejudicadoInfo(CFG_ANPP_ARQUIVADOS);
+            const detalheAntigo = antigo ? `Início mais antigo: ${antigo.dataStr} (proc. ${antigo.registro.processo || ''})` : 'Nenhum feito arquivado com medidas ativas';
+            itensOutros.push({
+                nome: TITULO_ANPP_ARQUIVADOS,
+                indicador: `${secaoAnppArquivados.dados.length} processo(s)`,
+                detalhamento: prejudicado ? `${prejudicado} · ${detalheAntigo}` : detalheAntigo,
+                situacaoLabel: prejudicado ? 'Não Encontrado' : '', corTexto: prejudicado ? COR.ambar : '', semSituacao: !prejudicado, cfgOriginal: CFG_ANPP_ARQUIVADOS,
             });
         }
         empilharSubgrupo('Outros', itensOutros);
@@ -14099,6 +14284,77 @@
         }
 
         desenharRodape(doc, TITULO_REAVALIACAO_PRISAO_PROVISORIA, `${hoje} ${hora}`, pw, ph, m, comIndice);
+    }
+
+    // ── PDF de ANPPs Arquivados com Medidas Ativas ───────────────────────────────────
+    function gerarPDFAnppArquivados(dados) {
+        const doc = novoDocPDF();
+        montarResumoAnppArquivados(doc, dados, true, false);
+        baixarBlob(doc.output('blob'), `${CFG_ANPP_ARQUIVADOS.nomeArquivo}_${dataArquivo()}.pdf`);
+    }
+
+    // Pedido do usuário: card com o total de feitos arquivados + tabela com os 15
+    // primeiros (Data de Início mais antiga primeiro) + card de observação ao final.
+    // Mesmo layout de montarResumoReavaliacaoPrisaoProvisoria.
+    function montarResumoAnppArquivados(doc, dados, ehPrimeiraSecao, comIndice, rotuloBloco) {
+        if (!ehPrimeiraSecao) doc.addPage();
+        const r = (dados || []).slice().sort((a, b) => (parseDataBR(a.dataInicio) || Infinity) - (parseDataBR(b.dataInicio) || Infinity));
+        const agora = new Date();
+        const pw = doc.internal.pageSize.getWidth();
+        const ph = doc.internal.pageSize.getHeight();
+        const m = 12;
+        const uw = pw - 2 * m;
+        const hoje = agora.toLocaleDateString('pt-BR');
+        const hora = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const rodape = () => desenharRodape(doc, TITULO_ANPP_ARQUIVADOS, `${hoje} ${hora}`, pw, ph, m, comIndice);
+        const analisados = parseInt(store.getItem(CFG_ANPP_ARQUIVADOS.prefixo + 'analisados') || '0', 10);
+
+        doc.setFillColor(...COR.azul); doc.rect(0, 0, pw, 3, 'F'); doc.setFont('PublicSans', 'bold'); doc.setFontSize(16); doc.setTextColor(...COR.tinta);
+        doc.text(TITULO_ANPP_ARQUIVADOS, m, m + 2);
+        const rotuloInfo = desenharRotuloBloco(doc, m, m + 8, rotuloBloco);
+        doc.setFont('PublicSans', 'normal'); doc.setFontSize(9); doc.setTextColor(...COR.tintaSec);
+        doc.text(`Extraído em ${hoje} às ${hora}  •  ${analisados} processo(s) com medidas ativas analisado(s)`, m, rotuloInfo.y);
+        const yLinha = rotuloInfo.y + 3.5;
+        doc.setDrawColor(...COR.azul); doc.setLineWidth(0.5); doc.line(m, yLinha, pw - m, yLinha);
+
+        const gap = 6;
+        const kY = yLinha + 7;
+        const kH = 28;
+        desenharCard(doc, m, kY, (uw - gap) / 2, kH, 'Feitos arquivados com medidas ativas', String(r.length), [], true, COR.vermelho, COR.vermelho);
+
+        let yObs = kY + kH + gap;
+        if (r.length > 0) {
+            tituloSecao(doc, m, yObs + 4, uw, r.length > LIMITE_TABELA_ANPP_ARQUIVADOS
+                ? `Lista dos Primeiros ${LIMITE_TABELA_ANPP_ARQUIVADOS} Processos`
+                : 'Lista dos Processos');
+            const colunas = CFG_ANPP_ARQUIVADOS.pdf.colunas;
+            doc.autoTable({
+                columns: colunas.map((c, i) => ({ header: c.header, dataKey: 'k' + i })),
+                body: r.slice(0, LIMITE_TABELA_ANPP_ARQUIVADOS).map(d => {
+                    const o = {};
+                    colunas.forEach((c, i) => { o['k' + i] = String(c.get(d) ?? ''); });
+                    return o;
+                }),
+                startY: yObs + 8,
+                margin: { left: m, right: m, top: m, bottom: 14 },
+                theme: 'grid',
+                styles: { font: 'PublicSans', fontSize: 7.5, cellPadding: 1.6, textColor: COR.tintaSec,
+                          lineColor: COR.grade, lineWidth: 0.1, overflow: 'linebreak', valign: 'middle' },
+                headStyles: { fillColor: COR.azul, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 },
+                alternateRowStyles: { fillColor: COR.cartao },
+                columnStyles: columnStylesEscalados(colunas, uw),
+                rowPageBreak: 'avoid',
+                didDrawPage: rodape,
+            });
+            yObs = doc.lastAutoTable.finalY + gap;
+
+            // O card de observação sempre aparece com processos listados — se não couber
+            // abaixo da tabela, vai para o topo da página seguinte.
+            const alturaObs = medirAlturaCardObservacao(doc, uw, PARAGRAFOS_OBSERVACAO_ANPP_ARQUIVADOS);
+            if (yObs + alturaObs > ph - 14) { doc.addPage(); yObs = m + 4; }
+            desenharCardObservacao(doc, m, yObs, uw, alturaObs, 'Observação', PARAGRAFOS_OBSERVACAO_ANPP_ARQUIVADOS, COR.ambar);
+        }
+        rodape();
     }
 
 
@@ -16632,6 +16888,7 @@
         else if (CFG_SUSPENSAO_COND_PROCESSO.detecta(cab)) cfg = CFG_SUSPENSAO_COND_PROCESSO;
         else if (CFG_TRANSACAO_PENAL_ATIVOS.detecta(cab)) cfg = CFG_TRANSACAO_PENAL_ATIVOS;
         else if (CFG_SUSPENSAO_COND_PROCESSO_ATIVOS.detecta(cab)) cfg = CFG_SUSPENSAO_COND_PROCESSO_ATIVOS;
+        else if (CFG_ANPP_ARQUIVADOS.detecta(cab)) cfg = CFG_ANPP_ARQUIVADOS;
         // Outros Cumprimentos não tem cabeçalho de table.resultTable reconhecível pelo
         // esquema genérico (a página tem DUAS tabelas) — detecção própria por conteúdo
         // (ver paginaOutrosCumprimentos), fora do fluxo de "cab" acima.
@@ -19538,6 +19795,10 @@
         // relatório "pai" (ver secaoCardsExtra em pdfTransacaoPenal/secoesColetadas).
         { key: 'transacaopenalativos', cfg: CFG_TRANSACAO_PENAL_ATIVOS, navAlvo: 'beneficiosmedidas', rotulo: 'Transação Penal — Processo Ativo (Ativas)', rotuloChecklist: 'Transação Penal (Processo Ativo)', curto: 'Transação Penal (Proc. Ativo)', categoriaEspecifica: 'crime', precisaPreencher: true, paiChecklist: 'suspensoesprocessoativo' },
         { key: 'suspcondprocessoativos', cfg: CFG_SUSPENSAO_COND_PROCESSO_ATIVOS, navAlvo: 'beneficiosmedidas', rotulo: 'Suspensão Condicional do Processo — Processo Ativo (Ativas)', rotuloChecklist: 'Susp. Cond. Processo (Processo Ativo)', curto: 'Susp. Cond. Processo (Proc. Ativo)', categoriaEspecifica: 'crime', precisaPreencher: true, paiChecklist: 'suspensoesprocessoativo' },
+        // Pedido do usuário: ANPPs (Condição de Não Persecução Penal, Status ATIVA) cujo
+        // processo está ARQUIVADO — mesma tela/gate dos itens acima (Tipo "B"), com
+        // análise oculta de cada processo ao final (ver CFG_ANPP_ARQUIVADOS).
+        { key: 'anpparquivados', cfg: CFG_ANPP_ARQUIVADOS, navAlvo: 'beneficiosmedidas', rotulo: 'ANPPs Arquivados com Medidas Ativas', curto: 'ANPP Arquivados', categoriaEspecifica: 'crime', precisaPreencher: true },
         // Mesa do Escrivão Criminal, link "Vencidas" do bloco "Prescrições" — ÚLTIMO item
         // de propósito (pedido do usuário: ordem cronológica/seção própria no PDF
         // conjunto segue a ordem de aparição aqui, ver "ordemNaCapa" em gerarPDFConjunto).
@@ -20976,6 +21237,8 @@
         };
         anexarDadosAtivos(CFG_TRANSACAO_PENAL, CFG_TRANSACAO_PENAL_ATIVOS);
         anexarDadosAtivos(CFG_SUSPENSAO_COND_PROCESSO, CFG_SUSPENSAO_COND_PROCESSO_ATIVOS);
+        const secaoAnpp = secoes.find(s => s.cfg === CFG_ANPP_ARQUIVADOS);
+        if (secaoAnpp) secaoAnpp.dados = secaoAnpp.dados.filter(ehAnppArquivado);
         // Cada grupo (FAMÍLIA / VIJ - Seção Cível / VIJ - Seção Infracional) conta só os
         // registros das unidades da sua atribuição (ver foraDaAtribuicao) — também limpa
         // coletas antigas, feitas antes de a automação pular os itens da outra seção.
