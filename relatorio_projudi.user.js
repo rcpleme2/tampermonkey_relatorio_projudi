@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.76
+// @version      26.77
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -3131,7 +3131,19 @@
         cabecalhos: ['Processo', 'Partes', 'Distribuição', 'Classe Processual', 'Assunto Principal', 'Situação', 'Detalhe'],
         larguras: [{ wch: 26 }, { wch: 70 }, { wch: 12 }, { wch: 40 }, { wch: 40 }, { wch: 16 }, { wch: 40 }],
         linha: (d) => [d.processo, d.partes, d.distribuicao, d.classe, d.assunto, d.situacao, d.detalhe || ''],
-        pdfCustom: (dados, somenteResumo) => gerarPDFFormularioRisco(dados, somenteResumo),
+        pdfCustom: (dados, somenteResumo) => gerarPDFFormularioRisco(dados, somenteResumo, CFG_FORMULARIO_RISCO),
+        // O que muda entre as duas consultas de FONAR (MPU ativa / MPU suspensa — ver
+        // CFG_FONAR_SUSPENSAS): o motor (verificarPaginaFormularioRisco e afins) e o PDF
+        // são os mesmos, movidos por estes campos.
+        fonar: {
+            chave: 'formulariorisco',
+            titulo: TITULO_FORMULARIO_RISCO,
+            tag: '[Projudi Formulário de Risco]',
+            filtroDescricao: 'classe 1268 - Medidas Protetivas de urgência (Lei Maria da Penha) Criminal',
+            rotuloConsultadas: 'MPUs ativas consultadas',
+            consultadasCapa: 'MPU(s) ativa(s) consultada(s)',
+            tituloLista: 'Lista das MPUs ativas sem Formulário Nacional de Avaliação de Risco',
+        },
         pdf: {
             titulo: TITULO_FORMULARIO_RISCO,
             tabelaTitulo: 'Tabela discriminada das MPUs ativas sem Formulário Nacional de Avaliação de Risco',
@@ -3145,6 +3157,48 @@
                 { header: 'Situação', width: 24, get: (d) => d.situacao },
             ],
         },
+    };
+
+    // ── MPU Suspensa sem Formulário Nacional de Avaliação de Risco (FONAR) ─────────────
+    // Pedido do usuário: a MESMA verificação de CFG_FORMULARIO_RISCO, mas sobre as MPUs
+    // (classe 1268) com status SUSPENSO OU SOBRESTADO. Só muda o caminho até a lista:
+    // Processos > Busca > Avançada (form#processoBuscaForm, a mesma tela de Averiguação de
+    // Paternidade) → lupa da Classe Processual → "1268" → Pesquisar → rádio 1268 →
+    // Selecionar → Status: desmarca "Todos" e marca só "SUSPENSO OU SOBRESTADO" →
+    // Pesquisar. A lista de resultado (form#buscaProcessoForm, .mhtml enviado pelo
+    // usuário: [0] checkbox [1] Processo + link "EL" + Vara [2] Seq. [3] Partes
+    // [4] Distribuição [5] Classe) é lida pelo CABEÇALHO em linhasListaFormularioRisco,
+    // e cada processo é consultado pelo mesmo fetch em segundo plano (sem quadro/iframe
+    // oculto — ver consultarFormularioRisco: foi o que resolveu os travamentos).
+    const TITULO_FONAR_SUSPENSAS = 'MPU Suspensa sem Formulário Nacional de Avaliação de Risco';
+    const CFG_FONAR_SUSPENSAS = {
+        prefixo: 'projudi_fonarsuspensas_',
+        mostrarSeVazio: true,
+        // Fluxo dirigido pelo estado da automação (ver tratarPaginaFonarSuspensas).
+        detecta: () => false,
+        usaAtuacao: false,
+        nomeArquivo: 'mpu_suspensa_sem_formulario_risco_projudi',
+        rotulos: { coletar: 'Extrair FONAR (MPU Suspensa)', coletarMais: 'Extrair mais (FONAR — MPU Suspensa)', baixar: '⬇ Baixar FONAR (MPU Suspensa)' },
+        cabecalhos: CFG_FORMULARIO_RISCO.cabecalhos,
+        larguras: CFG_FORMULARIO_RISCO.larguras,
+        linha: CFG_FORMULARIO_RISCO.linha,
+        pdfCustom: (dados, somenteResumo) => gerarPDFFormularioRisco(dados, somenteResumo, CFG_FONAR_SUSPENSAS),
+        fonar: {
+            chave: 'fonarsuspensas',
+            titulo: TITULO_FONAR_SUSPENSAS,
+            tag: '[Projudi MPU Suspensa sem FONAR]',
+            filtroDescricao: 'classe 1268 - Medidas Protetivas de urgência (Maria da Penha)  •  status Suspenso ou Sobrestado',
+            rotuloConsultadas: 'MPUs suspensas consultadas',
+            consultadasCapa: 'MPU(s) suspensa(s) consultada(s)',
+            tituloLista: 'Lista das MPUs suspensas sem Formulário Nacional de Avaliação de Risco',
+            // A lista só é consultada se o "BUSCA POR" do resultado for exatamente o
+            // filtro pedido — nunca consultar uma busca avançada qualquer.
+            filtroAplicado: () => paginaResultadoFonarSuspensas(),
+        },
+        pdf: Object.assign({}, CFG_FORMULARIO_RISCO.pdf, {
+            titulo: TITULO_FONAR_SUSPENSAS,
+            tabelaTitulo: 'Tabela discriminada das MPUs suspensas sem Formulário Nacional de Avaliação de Risco',
+        }),
     };
 
     // ── Reavaliação da Prisão Provisória a cada 90 dias, Art 316 CPP (Mesa do Escrivão
@@ -6291,18 +6345,21 @@
     // principal mostra a classe (aí chama aoSelecionar). Passo a passo com poll de 500ms
     // porque a janela e a árvore carregam de forma assíncrona. Se em ~60s a automação da
     // janela não conseguir, continua esperando o usuário selecionar a classe à mão.
-    function selecionarClasseAveriguacaoPaternidade(form, aoSelecionar) {
+    function selecionarClasseAveriguacaoPaternidade(form, aoSelecionar, classe = {
+        codigo: '123', re: RE_CLASSE_AVERIGUACAO_PATERNIDADE, radio: radioClasseAveriguacaoPaternidade,
+        tag: '[Projudi Averiguação Paternidade]', rotulo: '123 - Averiguação de Paternidade',
+    }) {
         const campo = form.querySelector('#descricaoClasseProcessual');
         const lupa = campo && campo.parentElement ? campo.parentElement.querySelector('a.searchButton') : null;
         let tick = 0; let abriu = false; let pesquisouEm = -1; let selecionouEm = -1; let avisou = false;
         const passo = () => {
             tick++;
-            if (campo && RE_CLASSE_AVERIGUACAO_PATERNIDADE.test(campo.value || '')) { aoSelecionar(); return; }
+            if (campo && classe.re.test(campo.value || '')) { aoSelecionar(); return; }
             if (tick > 120) {
                 if (!avisou) {
                     avisou = true;
-                    logPainelAviso('[Projudi Averiguação Paternidade] não consegui selecionar a classe pela lupa — selecione "123 - Averiguação de Paternidade" manualmente; a pesquisa segue sozinha depois disso.');
-                    atualizarStatus('Selecione a classe "123 - Averiguação de Paternidade" pela lupa — a pesquisa continua sozinha depois disso.');
+                    logPainelAviso(`${classe.tag} não consegui selecionar a classe pela lupa — selecione "${classe.rotulo}" manualmente; a pesquisa segue sozinha depois disso.`);
+                    atualizarStatus(`Selecione a classe "${classe.rotulo}" pela lupa — a pesquisa continua sozinha depois disso.`);
                 }
                 setTimeout(passo, 1000);
                 return;
@@ -6312,13 +6369,13 @@
                 // (Re)abre a lupa no início e a cada ~10s se a janela não aparecer.
                 if (lupa && (!abriu || tick % 20 === 0)) { abriu = true; lupa.click(); }
             } else {
-                const radio = radioClasseAveriguacaoPaternidade(janela);
+                const radio = classe.radio(janela);
                 if (radio) {
                     if (!radio.checked) radio.click();
                     if (selecionouEm < 0 || tick - selecionouEm >= 6) { selecionouEm = tick; janela.selecionar.click(); }
                 } else if (janela.descricao && janela.pesquisar && (pesquisouEm < 0 || tick - pesquisouEm >= 20)) {
                     pesquisouEm = tick;
-                    janela.descricao.value = '123';
+                    janela.descricao.value = classe.codigo;
                     janela.descricao.dispatchEvent(new Event('input', { bubbles: true }));
                     janela.descricao.dispatchEvent(new Event('change', { bubbles: true }));
                     janela.pesquisar.click();
@@ -7340,8 +7397,8 @@
     // processo, centenas de processos). Se a linha do formulário não vier no HTML, o
     // processo fica "Não verificado" e, na 1ª vez da rodada, o log recebe um diagnóstico
     // (trechos do HTML perto de "Adicionais") para descobrir como a aba é carregada.
-    async function consultarFormularioRisco(reg) {
-        const p = CFG_FORMULARIO_RISCO.prefixo;
+    async function consultarFormularioRisco(reg, cfg = CFG_FORMULARIO_RISCO) {
+        const p = cfg.prefixo;
         if (!reg.urlConsulta) return { situacao: 'indeterminado', texto: 'link do processo não encontrado na lista' };
         let html;
         try {
@@ -7357,7 +7414,7 @@
             const re = /adicionais/gi;
             let m;
             while ((m = re.exec(html)) && trechos.length < 6) trechos.push(html.slice(Math.max(0, m.index - 250), m.index + 250).replace(/\s+/g, ' '));
-            logPainelAviso(`[Projudi Formulário de Risco] DIAGNÓSTICO — ${reg.processo}: a linha do formulário não veio no HTML (${html.length} caracteres, url=${reg.urlConsulta}). Trechos perto de "Adicionais":`, trechos);
+            logPainelAviso(`${cfg.fonar.tag} DIAGNÓSTICO — ${reg.processo}: a linha do formulário não veio no HTML (${html.length} caracteres, url=${reg.urlConsulta}). Trechos perto de "Adicionais":`, trechos);
         }
         return { situacao: 'indeterminado', texto: 'a linha "Formulário Nacional de Avaliação de Risco" não veio na consulta em segundo plano' };
     }
@@ -7365,26 +7422,26 @@
     // Começo de uma rodada nesta atuação: zera o que é transitório e descarta o resultado
     // anterior DESTA atuação (re-rodar não duplica contagens; outras unidades da rodada
     // de várias unidades ficam intactas).
-    function prepararRodadaFormularioRisco(atuacao) {
-        const p = CFG_FORMULARIO_RISCO.prefixo;
+    function prepararRodadaFormularioRisco(atuacao, cfg = CFG_FORMULARIO_RISCO) {
+        const p = cfg.prefixo;
         ['verificados', 'fetch_ok', 'diagnostico_logado', 'falhas_seguidas', 'tentativas_filtro'].forEach(k => store.removeItem(p + k));
         const chave = atuacao || '(sem atuação)';
         const lista = (desembrulharArray(store.getItem(p + 'pagina_0')) || []).filter(d => (d.atuacao || '(sem atuação)') !== chave);
-        gravarPendenciasFormularioRisco(lista);
+        gravarPendenciasFormularioRisco(lista, cfg);
         const resumo = desembrulharObjeto(store.getItem(p + 'resumo')) || {};
         delete resumo[chave];
         store.setItem(p + 'resumo', JSON.stringify(resumo));
     }
 
-    function gravarPendenciasFormularioRisco(lista) {
-        const p = CFG_FORMULARIO_RISCO.prefixo;
+    function gravarPendenciasFormularioRisco(lista, cfg = CFG_FORMULARIO_RISCO) {
+        const p = cfg.prefixo;
         store.setItem(p + 'pagina_0', JSON.stringify(lista));
         store.setItem(p + 'num_paginas', '1');
         store.setItem(p + 'total_registros', String(lista.length));
     }
 
-    function registrarResultadoFormularioRisco(reg, r, atuacao) {
-        const p = CFG_FORMULARIO_RISCO.prefixo;
+    function registrarResultadoFormularioRisco(reg, r, atuacao, cfg = CFG_FORMULARIO_RISCO) {
+        const p = cfg.prefixo;
         const chave = atuacao || '(sem atuação)';
         const resumo = desembrulharObjeto(store.getItem(p + 'resumo')) || {};
         const c = resumo[chave] || (resumo[chave] = { consultados: 0, comFormulario: 0, semFormulario: 0, naoVerificados: 0 });
@@ -7407,7 +7464,7 @@
                 atuacao: atuacao || '',
                 competencia: competenciaDe(atuacao),
             });
-            gravarPendenciasFormularioRisco(lista);
+            gravarPendenciasFormularioRisco(lista, cfg);
         }
         const verificados = desembrulharArray(store.getItem(p + 'verificados')) || [];
         verificados.push(reg.processo);
@@ -7415,8 +7472,8 @@
     }
 
     // Totais somados de todas as atuações (ou só das informadas) — usado nos cards do PDF.
-    function totaisFormularioRisco(atuacoes) {
-        const resumo = desembrulharObjeto(store.getItem(CFG_FORMULARIO_RISCO.prefixo + 'resumo')) || {};
+    function totaisFormularioRisco(atuacoes, cfg = CFG_FORMULARIO_RISCO) {
+        const resumo = desembrulharObjeto(store.getItem(cfg.prefixo + 'resumo')) || {};
         const t = { consultados: 0, comFormulario: 0, semFormulario: 0, naoVerificados: 0 };
         Object.entries(resumo).forEach(([atuacao, c]) => {
             if (atuacoes && !atuacoes.has(atuacao)) return;
@@ -7533,18 +7590,18 @@
 
     let verificacaoFormularioRiscoEmAndamento = false;
 
-    function concluirFormularioRisco(motivoErro) {
-        const p = CFG_FORMULARIO_RISCO.prefixo;
+    function concluirFormularioRisco(motivoErro, cfg = CFG_FORMULARIO_RISCO) {
+        const p = cfg.prefixo;
         if (motivoErro) {
-            logPainelErro(`[Projudi Formulário de Risco] ${motivoErro}`);
+            logPainelErro(`${cfg.fonar.tag} ${motivoErro}`);
             store.setItem(p + 'erro', '1');
         }
-        if (store.getItem(p + 'num_paginas') == null) gravarPendenciasFormularioRisco([]);
+        if (store.getItem(p + 'num_paginas') == null) gravarPendenciasFormularioRisco([], cfg);
         ['verificados', 'falhas_seguidas', 'tentativas_filtro', 'ts'].forEach(k => store.removeItem(p + k));
         store.setItem(p + 'coletado', '1');
         const c = (desembrulharObjeto(store.getItem(p + 'resumo')) || {})[lerAtuacao() || '(sem atuação)'];
-        if (c) logPainel(`[Projudi Formulário de Risco] concluído — ${c.consultados} consultado(s), ${c.semFormulario} sem formulário, ${c.naoVerificados} não verificado(s)`);
-        avancarAutomacao(CFG_FORMULARIO_RISCO);
+        if (c) logPainel(`${cfg.fonar.tag} concluído — ${c.consultados} consultado(s), ${c.semFormulario} sem formulário, ${c.naoVerificados} não verificado(s)`);
+        avancarAutomacao(cfg);
     }
 
     // Consulta, um a um, os processos da página atual da lista ainda não verificados
@@ -7552,23 +7609,29 @@
     // a página (clique em "Próxima Página", que recarrega a tela e chama esta função de
     // novo) ou conclui. Tolera recarga: o que já foi consultado fica em
     // prefixo+'verificados'.
-    async function verificarPaginaFormularioRisco() {
+    async function verificarPaginaFormularioRisco(cfg = CFG_FORMULARIO_RISCO) {
         if (verificacaoFormularioRiscoEmAndamento) return;
         verificacaoFormularioRiscoEmAndamento = true;
         try {
-            const p = CFG_FORMULARIO_RISCO.prefixo;
+            const p = cfg.prefixo;
+            const tag = cfg.fonar.tag;
             const form = formularioProcessosAtivos();
             const campo = form && form.querySelector('#descricaoClasseProcessual');
             const todas = linhasListaFormularioRisco();
             // Defesa: se o filtro não pegou, a lista traria TODOS os ativos (milhares) —
             // nunca consultar essa lista inteira.
-            const filtroAplicado = (campo && RE_CLASSE_FORMULARIO_RISCO.test(campo.value || ''))
-                || (todas.length > 0 && todas.every(r => /medidas\s+protetivas/i.test(r.classe)));
+            const filtroAplicado = cfg.fonar.filtroAplicado ? cfg.fonar.filtroAplicado()
+                : ((campo && RE_CLASSE_FORMULARIO_RISCO.test(campo.value || ''))
+                || (todas.length > 0 && todas.every(r => /medidas\s+protetivas/i.test(r.classe))));
             if (!filtroAplicado && todas.length > 0) {
+                if (cfg.fonar.filtroAplicado) {
+                    concluirFormularioRisco('a lista de resultado não corresponde ao filtro pedido (classe 1268 + status Suspenso ou Sobrestado) — relatório interrompido sem consultar nenhum processo.', cfg);
+                    return;
+                }
                 const tentativas = parseInt(store.getItem(p + 'tentativas_filtro') || '0', 10) + 1;
                 store.setItem(p + 'tentativas_filtro', String(tentativas));
-                if (tentativas > 2) { concluirFormularioRisco('o filtro da classe 1268 não foi aplicado na lista de processos após 2 tentativas — relatório interrompido.'); return; }
-                logPainelAviso(`[Projudi Formulário de Risco] a lista não está filtrada pela classe 1268 — preenchendo o filtro de novo (tentativa ${tentativas})`);
+                if (tentativas > 2) { concluirFormularioRisco('o filtro da classe 1268 não foi aplicado na lista de processos após 2 tentativas — relatório interrompido.', cfg); return; }
+                logPainelAviso(`${tag} a lista não está filtrada pela classe 1268 — preenchendo o filtro de novo (tentativa ${tentativas})`);
                 store.setItem(AUTO_ESTADO, 'preenchendo_formulariorisco');
                 preencherEPesquisarFormularioRisco();
                 return;
@@ -7581,40 +7644,40 @@
             const totPag = total ? Math.ceil(total / Math.max(todas.length, 20)) : '?';
             const infoTabela = tabelaListaFormularioRisco();
             const trsTabela = infoTabela ? [...infoTabela.tabela.querySelectorAll(':scope > tbody > tr')] : [];
-            logPainel(`[Projudi Formulário de Risco] página ${pagina}: ${trsTabela.length} linha(s) na tabela, ${todas.length} processo(s) lido(s)${total != null ? ` (total da busca: ${total})` : ''}`);
+            logPainel(`${tag} página ${pagina}: ${trsTabela.length} linha(s) na tabela, ${todas.length} processo(s) lido(s)${total != null ? ` (total da busca: ${total})` : ''}`);
             // Nunca concluir "com sucesso" sem ter lido nada de uma lista que tem processos
             // (era o que acontecia na v26.63) — para com erro e registra o formato da tabela.
             if (!todas.length && (trsTabela.length > 0 || (total || 0) > 0)) {
                 // No texto da mensagem (o "extra" do log é cortado em 600 caracteres).
                 const cab = infoTabela ? infoTabela.ths.map(th => (th.textContent || '').replace(/\s+/g, ' ').trim()).join(' | ') : '(sem tabela)';
-                logPainelAviso(`[Projudi Formulário de Risco] DIAGNÓSTICO DA LISTA — ${document.querySelectorAll('table.resultTable').length} table.resultTable; cabeçalho: ${cab}; colunas usadas: ${JSON.stringify(infoTabela ? infoTabela.col : null)}`);
-                logPainelAviso(`[Projudi Formulário de Risco] DIAGNÓSTICO DA LISTA — 1ª linha: ${trsTabela[0] ? trsTabela[0].outerHTML.replace(/\s+/g, ' ').slice(0, 2000) : '(sem linhas)'}`);
-                concluirFormularioRisco('nenhum processo pôde ser lido da lista filtrada — relatório interrompido. Envie o log (linha "DIAGNÓSTICO DA LISTA") para ajuste.');
+                logPainelAviso(`${tag} DIAGNÓSTICO DA LISTA — ${document.querySelectorAll('table.resultTable').length} table.resultTable; cabeçalho: ${cab}; colunas usadas: ${JSON.stringify(infoTabela ? infoTabela.col : null)}`);
+                logPainelAviso(`${tag} DIAGNÓSTICO DA LISTA — 1ª linha: ${trsTabela[0] ? trsTabela[0].outerHTML.replace(/\s+/g, ' ').slice(0, 2000) : '(sem linhas)'}`);
+                concluirFormularioRisco('nenhum processo pôde ser lido da lista filtrada — relatório interrompido. Envie o log (linha "DIAGNÓSTICO DA LISTA") para ajuste.', cfg);
                 return;
             }
             for (let i = 0; i < linhas.length; i++) {
                 const reg = linhas[i];
                 if (verificados.has(reg.processo)) continue;
                 if (automacaoPausada()) {
-                    aguardarFimDaPausa(() => verificarPaginaFormularioRisco(), 'verificação do Formulário de Risco');
+                    aguardarFimDaPausa(() => verificarPaginaFormularioRisco(cfg), 'verificação do Formulário de Risco');
                     return;
                 }
-                if (store.getItem(AUTO_ESTADO) !== 'coletando_formulariorisco') return; // "Pular"/"Limpar" no meio
+                if (store.getItem(AUTO_ESTADO) !== 'coletando_' + cfg.fonar.chave) return; // "Pular"/"Limpar" no meio
                 store.setItem(p + 'ts', String(Date.now()));
-                atualizarStatus(`Formulário de Risco: página ${pagina} de ${totPag} — processo ${i + 1} de ${linhas.length} (${reg.processo})${total ? ` — ${total} processo(s) na classe 1268` : ''}`);
-                const r = await consultarFormularioRisco(reg);
-                registrarResultadoFormularioRisco(reg, r, atuacao);
+                atualizarStatus(`${cfg.fonar.titulo}: página ${pagina} de ${totPag} — processo ${i + 1} de ${linhas.length} (${reg.processo})${total ? ` — ${total} processo(s) na classe 1268` : ''}`);
+                const r = await consultarFormularioRisco(reg, cfg);
+                registrarResultadoFormularioRisco(reg, r, atuacao, cfg);
                 verificados.add(reg.processo);
                 if (r.situacao === 'indeterminado') {
                     const seguidas = parseInt(store.getItem(p + 'falhas_seguidas') || '0', 10) + 1;
                     store.setItem(p + 'falhas_seguidas', String(seguidas));
-                    logPainelAviso(`[Projudi Formulário de Risco] ${reg.processo}: não verificado — ${r.texto}`);
+                    logPainelAviso(`${tag} ${reg.processo}: não verificado — ${r.texto}`);
                     if (seguidas >= 3 && !store.getItem(p + 'fetch_ok')) {
-                        concluirFormularioRisco('as 3 primeiras consultas não trouxeram a linha do formulário — relatório interrompido para não sobrecarregar o Projudi. Envie o log detalhado (linha "DIAGNÓSTICO") para ajuste.');
+                        concluirFormularioRisco('as 3 primeiras consultas não trouxeram a linha do formulário — relatório interrompido para não sobrecarregar o Projudi. Envie o log detalhado (linha "DIAGNÓSTICO") para ajuste.', cfg);
                         return;
                     }
                     if (seguidas >= LIMITE_FALHAS_SEGUIDAS_FORMULARIO_RISCO) {
-                        concluirFormularioRisco(`${seguidas} processos seguidos sem conseguir ler a linha do formulário (sessão expirada ou tela diferente?) — relatório interrompido; o que já foi consultado foi mantido.`);
+                        concluirFormularioRisco(`${seguidas} processos seguidos sem conseguir ler a linha do formulário (sessão expirada ou tela diferente?) — relatório interrompido; o que já foi consultado foi mantido.`, cfg);
                         return;
                     }
                 } else {
@@ -7624,11 +7687,11 @@
             }
             store.setItem(p + 'ts', String(Date.now()));
             if (temProximaPagina()) {
-                logPainel(`[Projudi Formulário de Risco] página ${pagina} concluída — indo para a próxima`);
+                logPainel(`${tag} página ${pagina} concluída — indo para a próxima`);
                 document.querySelector('a.arrowNextOn').click();
                 return;
             }
-            concluirFormularioRisco();
+            concluirFormularioRisco(undefined, cfg);
         } finally {
             verificacaoFormularioRiscoEmAndamento = false;
         }
@@ -7648,9 +7711,81 @@
 
     // Pedido do usuário: esta consulta é sempre a ÚLTIMA etapa da automação (é a mais
     // demorada), independente da ordem em que os itens aparecem no painel.
+    // MPU Suspensa sem FONAR é a mesma consulta processo a processo — vai junto, logo
+    // depois da de MPU ativa.
     function moverFormularioRiscoParaFimDaFila(fila) {
-        if (!fila.includes('formulariorisco')) return fila;
-        return [...fila.filter(k => k !== 'formulariorisco'), 'formulariorisco'];
+        const lentos = ['formulariorisco', 'fonarsuspensas'].filter(k => fila.includes(k));
+        if (!lentos.length) return fila;
+        return [...fila.filter(k => !lentos.includes(k)), ...lentos];
+    }
+
+    // ── MPU Suspensa sem FONAR (ver CFG_FONAR_SUSPENSAS) ────────────────────────────────
+    // Resultado da Busca Avançada com EXATAMENTE o filtro pedido: "BUSCA POR: Status do
+    // Processo: SUSPENSO OU SOBRESTADO  Classe Processual: 1268 - ..." (.mhtml enviado
+    // pelo usuário).
+    function paginaResultadoFonarSuspensas() {
+        const form = document.getElementById('buscaProcessoForm');
+        if (!form || !/buscaProcesso\.do/i.test(form.action || '')) return false;
+        return /Status\s+do\s+Processo\s*:?\s*SUSPENSO\s+OU\s+SOBRESTADO\s*Classe\s+Processual\s*:?\s*1268\s*-/i
+            .test((form.textContent || '').replace(/\s+/g, ' '));
+    }
+
+    // Uma vez por carregamento de página: impede um 2º preenchimento e, depois do clique
+    // em Pesquisar, que a própria tela de busca seja lida como "pesquisa sem resultado".
+    let pesquisaFonarSuspensasDisparada = false;
+
+    // Busca Avançada (passo a passo pedido pelo usuário): Status — clique real em "Todos"
+    // para desmarcar (checkAllEnable) e depois só em "SUSPENSO OU SOBRESTADO" (value 2);
+    // Classe — lupa → "1268" → Pesquisar → rádio 1268 → Selecionar (mesma rotina da
+    // Averiguação de Paternidade, que espera a janela abrir); por fim, Pesquisar.
+    function preencherEPesquisarFonarSuspensas() {
+        const form = formularioBuscaAvancada();
+        if (!form || pesquisaFonarSuspensasDisparada) return;
+        pesquisaFonarSuspensasDisparada = true;
+        const tag = CFG_FONAR_SUSPENSAS.fonar.tag;
+        const status = [...form.querySelectorAll('input[name="idStatusSelecionados"]')];
+        const todos = status.find(cb => cb.value === '-1');
+        if (todos && todos.checked) todos.click();
+        status.filter(cb => cb.value !== '2' && cb.checked).forEach(cb => cb.click());
+        const suspenso = status.find(cb => cb.value === '2');
+        if (suspenso && !suspenso.checked) suspenso.click();
+        logPainel(`${tag} status marcados: ${status.filter(cb => cb.checked).map(cb => cb.value).join(',') || '(nenhum)'}`);
+        selecionarClasseAveriguacaoPaternidade(form, () => {
+            if (store.getItem(AUTO_ESTADO) !== 'preenchendo_fonarsuspensas') return; // "Pular"/"Limpar" no meio
+            if (suspenso && !suspenso.checked) suspenso.click();
+            prepararRodadaFormularioRisco(lerAtuacao(), CFG_FONAR_SUSPENSAS);
+            store.setItem(AUTO_ESTADO, 'coletando_fonarsuspensas');
+            const btn = form.querySelector('#pesquisar') || form.querySelector('input[type="submit"]');
+            logPainel(`${tag} classe selecionada ("${form.querySelector('#descricaoClasseProcessual').value}") — clicando em Pesquisar em 1,5s`);
+            setTimeout(() => { if (btn && !btn.disabled) btn.click(); else form.submit(); }, 1500);
+        }, {
+            codigo: '1268',
+            re: RE_CLASSE_FORMULARIO_RISCO,
+            radio: radioClasseFormularioRisco,
+            tag,
+            rotulo: '1268 - Medidas Protetivas de urgência (Lei Maria da Penha) Criminal',
+        });
+    }
+
+    // Chamado no início de injetarBotoes enquanto a automação estiver neste relatório.
+    function tratarPaginaFonarSuspensas() {
+        const estado = store.getItem(AUTO_ESTADO);
+        const tag = CFG_FONAR_SUSPENSAS.fonar.tag;
+        if (estado === 'preenchendo_fonarsuspensas') {
+            if (!formularioBuscaAvancada()) return; // ainda carregando
+            logPainel(`▶ ${tag} automação: Busca Avançada — classe 1268, status Suspenso ou Sobrestado`);
+            preencherEPesquisarFonarSuspensas();
+            return;
+        }
+        const resultado = document.getElementById('buscaProcessoForm');
+        if (resultado && /buscaProcesso\.do/i.test(resultado.action || '')) {
+            verificarPaginaFormularioRisco(CFG_FONAR_SUSPENSAS);
+        } else if (formularioBuscaAvancada() && !pesquisaFonarSuspensasDisparada) {
+            // Busca sem nenhum processo volta à tela de busca (mesmo comportamento visto
+            // em Averiguação de Paternidade) — 0 MPUs suspensas.
+            logPainelAviso(`${tag} a pesquisa voltou à tela de busca (sem resultados) — 0 MPUs suspensas`);
+            concluirFormularioRisco(undefined, CFG_FONAR_SUSPENSAS);
+        }
     }
 
     // ── Cumprimento de Medidas (Mesa do Magistrado, aba "Cumprimentos de Medidas") ─────
@@ -11093,6 +11228,13 @@
                 montarTabela: (doc, dados, comIndice) => montarTabelaGenerico(doc, dados, CFG_FORMULARIO_RISCO, comIndice),
             };
         }
+        if (cfg === CFG_FONAR_SUSPENSAS) {
+            return {
+                rotulo: TITULO_FONAR_SUSPENSAS,
+                montarResumo: (doc, dados, primeira, comIndice, rotuloBloco) => montarResumoFormularioRisco(doc, dados, primeira, comIndice, rotuloBloco, CFG_FONAR_SUSPENSAS),
+                montarTabela: (doc, dados, comIndice) => montarTabelaGenerico(doc, dados, CFG_FONAR_SUSPENSAS, comIndice),
+            };
+        }
         if (cfg === CFG_REAVALIACAO_PRISAO_PROVISORIA) {
             return {
                 rotulo: TITULO_REAVALIACAO_PRISAO_PROVISORIA,
@@ -11919,6 +12061,7 @@
         const secaoCamposObrigatoriosVD = secoes.find(s => s.cfgOriginal === CFG_CAMPOS_OBRIGATORIOS_VD);
         const secaoAnppArquivados = secoes.find(s => s.cfgOriginal === CFG_ANPP_ARQUIVADOS);
         const secaoFormularioRisco = secoes.find(s => s.cfgOriginal === CFG_FORMULARIO_RISCO);
+        const secaoFonarSuspensas = secoes.find(s => s.cfgOriginal === CFG_FONAR_SUSPENSAS);
         const secaoAcolhidos = secoes.find(s => s.cfgOriginal === CFG_ACOLHIDOS);
         const secaoInternados = secoes.find(s => s.cfgOriginal === CFG_INTERNADOS);
         const secaoPrisoesAlimentos = secoes.find(s => s.cfgOriginal === CFG_PRISOES_ALIMENTOS);
@@ -12588,6 +12731,20 @@
                 indicador: `${sem} processo(s)`,
                 detalhamento: prejudicado ? `${prejudicado} · ${detalhe}` : detalhe,
                 situacaoLabel: prejudicado ? 'Não Encontrado' : '', corTexto: prejudicado ? COR.ambar : '', semSituacao: !prejudicado, cfgOriginal: CFG_FORMULARIO_RISCO,
+            });
+        }
+        // MPU Suspensa sem FONAR — logo depois da de MPU ativa, mesmos critérios.
+        if (secaoFonarSuspensas) {
+            const t = totaisFormularioRisco(overrideUnidadesPDF, CFG_FONAR_SUSPENSAS);
+            const sem = secaoFonarSuspensas.dados.filter(d => d.situacao === 'Sem formulário').length;
+            const naoVerif = secaoFonarSuspensas.dados.length - sem;
+            const prejudicado = prejudicadoInfo(CFG_FONAR_SUSPENSAS);
+            const detalhe = `${t.consultados} ${CFG_FONAR_SUSPENSAS.fonar.consultadasCapa}` + (naoVerif ? ` · ${naoVerif} não verificada(s)` : '');
+            itensOutros.push({
+                nome: TITULO_FONAR_SUSPENSAS,
+                indicador: `${sem} processo(s)`,
+                detalhamento: prejudicado ? `${prejudicado} · ${detalhe}` : detalhe,
+                situacaoLabel: prejudicado ? 'Não Encontrado' : '', corTexto: prejudicado ? COR.ambar : '', semSituacao: !prejudicado, cfgOriginal: CFG_FONAR_SUSPENSAS,
             });
         }
         empilharSubgrupo('Outros', itensOutros);
@@ -14930,19 +15087,19 @@
     // ── PDF de MPU sem Formulário Nacional de Avaliação de Risco ───────────────────────
     // Mesmo padrão de Campos Obrigatórios VD (resumo dedicado + tabela genérica). Os
     // totais consultados vêm de prefixo+'resumo' (não dos dados, que só têm pendências).
-    function gerarPDFFormularioRisco(dados, somenteResumo) {
+    function gerarPDFFormularioRisco(dados, somenteResumo, cfg = CFG_FORMULARIO_RISCO) {
         const doc = novoDocPDF();
-        montarResumoFormularioRisco(doc, dados, true, false);
+        montarResumoFormularioRisco(doc, dados, true, false, undefined, cfg);
         doc.outline.add(null, 'Resumo', { pageNumber: 1 });
         if (!somenteResumo && dados.length) {
-            const pgTabela = montarTabelaGenerico(doc, dados, CFG_FORMULARIO_RISCO, false);
+            const pgTabela = montarTabelaGenerico(doc, dados, cfg, false);
             doc.outline.add(null, 'Tabela detalhada', { pageNumber: pgTabela });
         }
         const sufixo = somenteResumo ? '_resumo' : '';
-        baixarBlob(doc.output('blob'), `${CFG_FORMULARIO_RISCO.nomeArquivo}${sufixo}_${dataArquivo()}.pdf`);
+        baixarBlob(doc.output('blob'), `${cfg.nomeArquivo}${sufixo}_${dataArquivo()}.pdf`);
     }
 
-    function montarResumoFormularioRisco(doc, dados, ehPrimeiraSecao, comIndice, rotuloBloco) {
+    function montarResumoFormularioRisco(doc, dados, ehPrimeiraSecao, comIndice, rotuloBloco, cfg = CFG_FORMULARIO_RISCO) {
         if (!ehPrimeiraSecao) doc.addPage();
         const r = dados || [];
         const agora = new Date();
@@ -14952,14 +15109,14 @@
         const uw = pw - 2 * m;
         const hoje = agora.toLocaleDateString('pt-BR');
         const hora = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-        const t = totaisFormularioRisco(overrideUnidadesPDF);
+        const t = totaisFormularioRisco(overrideUnidadesPDF, cfg);
         const sem = r.filter(d => d.situacao === 'Sem formulário').length;
 
         doc.setFillColor(...COR.azul); doc.rect(0, 0, pw, 3, 'F'); doc.setFont('PublicSans', 'bold'); doc.setFontSize(16); doc.setTextColor(...COR.tinta);
-        doc.text(TITULO_FORMULARIO_RISCO, m, m + 2);
+        doc.text(cfg.fonar.titulo, m, m + 2);
         const rotuloInfo = desenharRotuloBloco(doc, m, m + 8, rotuloBloco);
         doc.setFont('PublicSans', 'normal'); doc.setFontSize(9); doc.setTextColor(...COR.tintaSec);
-        doc.text(`Extraído em ${hoje} às ${hora}  •  classe 1268 - Medidas Protetivas de urgência (Lei Maria da Penha) Criminal`, m, rotuloInfo.y);
+        doc.text(`Extraído em ${hoje} às ${hora}  •  ${cfg.fonar.filtroDescricao}`, m, rotuloInfo.y);
         const yLinha = rotuloInfo.y + 3.5;
         doc.setDrawColor(...COR.azul); doc.setLineWidth(0.5); doc.line(m, yLinha, pw - m, yLinha);
 
@@ -14968,7 +15125,7 @@
         const kH = 28;
         // 2 cards (pedido do usuário: sem o card "Não verificados").
         const kW = (uw - gap) / 2;
-        desenharCard(doc, m, kY, kW, kH, 'MPUs ativas consultadas', String(t.consultados), [`${t.comFormulario} com formulário`], true, COR.azul);
+        desenharCard(doc, m, kY, kW, kH, cfg.fonar.rotuloConsultadas, String(t.consultados), [`${t.comFormulario} com formulário`], true, COR.azul);
         desenharCard(doc, m + kW + gap, kY, kW, kH, 'Sem formulário', String(sem), [], true, COR.vermelho, sem ? COR.vermelho : undefined);
 
         // Lista embutida: o MÁXIMO de processos que cabe nesta folha deixando espaço para
@@ -14977,7 +15134,7 @@
         // numa renderização de rascunho (doc à parte, mesmas larguras/fonte), não estimada.
         let yObs = kY + kH + gap;
         if (r.length > 0) {
-            const colunas = CFG_FORMULARIO_RISCO.pdf.colunas;
+            const colunas = cfg.pdf.colunas;
             const ctx = { now: agora.getTime() };
             const corpo = r.map(d => {
                 const o = {};
@@ -15016,10 +15173,10 @@
             n = Math.max(1, n);
             const tituloTabela = r.length > n
                 ? `Lista dos Primeiros ${n} Processos (de ${r.length})`
-                : 'Lista das MPUs ativas sem Formulário Nacional de Avaliação de Risco';
+                : cfg.fonar.tituloLista;
             tituloSecao(doc, m, yObs + 4, uw, tituloTabela);
             doc.autoTable(opcoesTabela(corpo.slice(0, n), {
-                didDrawPage: () => desenharRodape(doc, TITULO_FORMULARIO_RISCO, `${hoje} ${hora}`, pw, ph, m, comIndice),
+                didDrawPage: () => desenharRodape(doc, cfg.fonar.titulo, `${hoje} ${hora}`, pw, ph, m, comIndice),
             }));
             yObs = doc.lastAutoTable.finalY + gap;
             if (yObs + alturaObs <= ph - 14) {
@@ -15027,7 +15184,7 @@
             }
         }
 
-        desenharRodape(doc, TITULO_FORMULARIO_RISCO, `${hoje} ${hora}`, pw, ph, m, comIndice);
+        desenharRodape(doc, cfg.fonar.titulo, `${hoje} ${hora}`, pw, ph, m, comIndice);
     }
 
     // ── PDF de Reavaliação da Prisão Provisória a cada 90 dias (Art 316, CPP) ─────────
@@ -18525,6 +18682,13 @@
             tratarPaginaFormularioRisco();
             return;
         }
+        // MPU Suspensa sem FONAR — mesmo esquema, pela Busca Avançada (a tela de busca e a
+        // de resultado servem a qualquer busca; ver tratarPaginaFonarSuspensas). Antes do
+        // bloco de Averiguação de Paternidade, que usa as mesmas telas.
+        if (estadoAutoNoInicio === 'preenchendo_fonarsuspensas' || estadoAutoNoInicio === 'coletando_fonarsuspensas') {
+            tratarPaginaFonarSuspensas();
+            return;
+        }
 
         // Página de Cumprimento de Medidas — mesmo tratamento de Outros Cumprimentos
         // acima (painel sem table.buttonBar, conteúdo carregado via AJAX). paginaCumprimen
@@ -20689,6 +20853,9 @@
         // processo da lista; sempre a ÚLTIMA etapa da automação, seja qual for a ordem no
         // painel (ver moverFormularioRiscoParaFimDaFila).
         { key: 'formulariorisco', cfg: CFG_FORMULARIO_RISCO, navAlvo: 'formulariorisco', rotulo: TITULO_FORMULARIO_RISCO, rotuloChecklist: 'MPU ativa sem FONAR', curto: 'MPU ativa sem FONAR', categoriaEspecifica: 'crime', precisaPreencher: true },
+        // Mesma consulta sobre as MPUs SUSPENSAS, pela Busca Avançada (ver
+        // CFG_FONAR_SUSPENSAS); vai para o fim da fila junto com a de cima.
+        { key: 'fonarsuspensas', cfg: CFG_FONAR_SUSPENSAS, navAlvo: 'fonarsuspensas', rotulo: TITULO_FONAR_SUSPENSAS, rotuloChecklist: 'MPU suspensa sem FONAR', curto: 'MPU suspensa sem FONAR', categoriaEspecifica: 'crime', precisaPreencher: true },
         // ── Grupo "VIJ - Seção Cível" (pedido do usuário: seção própria no painel, abaixo
         // de Gabinete — ver GRUPOS_AUTOMACAO; substituiu a antiga "VIJ - Seção
         // Infracional"). Sem categoriaEspecifica: aparece em todas as abas; unidade sem
@@ -21174,6 +21341,9 @@
         // Formulário de Risco: número de ativos da página inicial ("Eletrônicos") ou menu
         // "Ativos" — tela "Processos", onde o filtro da classe 1268 é aplicado.
         else if (alvo === 'formulariorisco') link = acharLinkProcessosAtivos();
+        // MPU Suspensa sem FONAR: Processos > Busca > Avançada (mesmo link de Averiguação
+        // de Paternidade).
+        else if (alvo === 'fonarsuspensas') link = acharLinkMenu(/processo\/buscaProcesso\.do/i, /^avan[çc]ada$/i);
         // "Reavaliação da Prisão Provisória" fica na mesma aba "Mesa do Escrivão
         // Criminal" de Prescrições/Sem Infração Penal — abre a aba aqui; o clique no
         // card em si (sem link, ver acharCardReavaliacaoPrisaoProvisoria) acontece em
@@ -21646,6 +21816,7 @@
         if (rel.key === 'audienciasdesignadas') store.removeItem(CHAVE_PROGRESSO_AD);
         if (rel.key === 'audienciasrealizadas') limparEstadoTransitorioAR();
         if (rel.key === 'formulariorisco') ['verificados', 'falhas_seguidas', 'tentativas_filtro'].forEach(k => store.removeItem(CFG_FORMULARIO_RISCO.prefixo + k));
+        if (rel.key === 'fonarsuspensas') ['verificados', 'falhas_seguidas', 'tentativas_filtro'].forEach(k => store.removeItem(CFG_FONAR_SUSPENSAS.prefixo + k));
 
         const fila = lerFilaAutomacao();
         const idx = fila.indexOf(rel.key);
