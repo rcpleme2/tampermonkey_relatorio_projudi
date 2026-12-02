@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.69
+// @version      26.70
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5258,12 +5258,18 @@
     }
     // Trecho do HTML perto do "Status" (ou do início da tabela de informações), para o
     // log de diagnóstico quando nem o DOM achou o campo.
-    function trechoDiagnosticoStatus(html) {
+    // Trecho da TABELA do cabeçalho do processo (<table id="informacoesProcessuais">) —
+    // não a 1ª ocorrência da palavra, que no log real caiu num <script> da página.
+    function tabelaInformacoesProcessuaisHtml(html) {
         const txt = String(html || '');
-        const base = Math.max(0, txt.indexOf('informacoesProcessuais'));
-        const rel = txt.slice(base).search(/status/i);
-        const i = rel >= 0 ? base + rel : base;
-        return txt.slice(Math.max(0, i - 300), i + 500).replace(/\s+/g, ' ');
+        const i = txt.search(/<table[^>]*id\s*=\s*["']informacoesProcessuais["']/i);
+        if (i < 0) return '';
+        const fim = txt.indexOf('</fieldset>', i);
+        return txt.slice(i, fim > i ? Math.min(fim, i + 8000) : i + 8000);
+    }
+    function trechoDiagnosticoStatus(html) {
+        const tabela = tabelaInformacoesProcessuaisHtml(html);
+        return (tabela || '(tabela informacoesProcessuais não encontrada)').replace(/\s+/g, ' ').slice(0, 1500);
     }
 
     // Pedido do usuário: o critério de "medida ativa" é a coluna "Status da Transação
@@ -5283,12 +5289,30 @@
     function ehArquivadoProvisoriamente(d) { return /arquivado\s+provisoriamente/i.test((d && d.statusProcesso) || ''); }
 
     let diagnosticosStatusAnpp = 0;
+    function naoVerificadosRodada(pendentes) { return pendentes.filter(d => !d.statusProcesso).length; }
+    // Processo sem linha "Status" no cabeçalho — hipótese a partir do log real (v26.69):
+    // a leitura só falhava nos processos mais recentes e só dava certo em ARQUIVADO/
+    // SUSPENSO, sinal de que o Projudi só mostra o Status (em vermelho) quando há uma
+    // situação especial. Página válida do processo (tabela do cabeçalho presente) sem
+    // "Status" e sem nenhuma menção a arquivamento nessa tabela => não arquivado.
+    // Sem a palavra "arquivado" de propósito — ehAnppArquivado casa por ela.
+    const STATUS_SEM_DESTAQUE_ANPP = 'SEM STATUS EM DESTAQUE (ativo)';
+    let diagnosticoSemStatusLogado = false;
     async function buscarStatusProcesso(url) {
         const resp = await fetch(url, { credentials: 'same-origin' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         // O Projudi responde em windows-1252 (acentos em "Status" de outros valores).
         const html = new TextDecoder('windows-1252').decode(await resp.arrayBuffer());
         const status = extrairStatusProcessoDeHtml(html);
+        const tabelaCab = status ? '' : tabelaInformacoesProcessuaisHtml(html);
+        if (!status && tabelaCab && !/arquivad/i.test(tabelaCab.replace(/<[^>]+>/g, ' '))) {
+            // 1 vez por rodada: registra a tabela, para confirmar a hipótese no log.
+            if (!diagnosticoSemStatusLogado) {
+                diagnosticoSemStatusLogado = true;
+                logPainel(`[Projudi ANPP Arquivados] processo sem linha "Status" no cabeçalho (tratado como não arquivado) — tabela: ${trechoDiagnosticoStatus(html)}`);
+            }
+            return STATUS_SEM_DESTAQUE_ANPP;
+        }
         if (!status) {
             // Diagnóstico: o que veio no lugar da página do processo (link _tj vencido,
             // sessão expirada, tela de erro...).
@@ -5337,6 +5361,7 @@
         // "0 arquivados" no mesmo segundo, sem consultar nada (relato do usuário).
         let falhas = 0, sucessos = 0, interrompido = false;
         diagnosticosStatusAnpp = 0;
+        diagnosticoSemStatusLogado = false;
         for (let i = 0; i < pendentes.length; i++) {
             const d = pendentes[i];
             store.setItem(p + 'ts', String(Date.now())); // evita falso travamento no watchdog
@@ -5375,10 +5400,11 @@
         store.setItem(p + 'num_paginas', '1');
         store.setItem(p + 'total_registros', String(arquivados.length));
         store.setItem(p + 'analisados', String(parseInt(store.getItem(p + 'analisados') || '0', 10) + sucessos));
+        store.setItem(p + 'nao_verificados', String(naoVerificadosRodada(pendentes)));
         store.setItem(p + 'coletado', '1');
         store.removeItem(p + 'analisando');
         desabilitarBotoes(false);
-        const naoVerificados = pendentes.filter(d => !d.statusProcesso).length;
+        const naoVerificados = naoVerificadosRodada(pendentes);
         const msgFalhas = naoVerificados ? ` — ${naoVerificados} não verificado(s)${interrompido ? ' (análise interrompida)' : ''}, ver log` : '';
         atualizarStatus(`Análise concluída: ${arquivados.length} ANPP(s) arquivado(s) com medidas ativas${msgFalhas}.`);
         logPainel(`[Projudi ANPP Arquivados] ${sucessos} analisado(s), ${arquivados.length} arquivado(s) no total acumulado${msgFalhas}`);
@@ -7386,7 +7412,7 @@
             store.removeItem(KEY_ATUACOES);
             store.removeItem(cfg.prefixo + 'total_identificado');
             store.removeItem(cfg.prefixo + 'total_identificado_por_unidade');
-            if (cfg === CFG_ANPP_ARQUIVADOS) { store.removeItem(cfg.prefixo + 'analisados'); store.removeItem(cfg.prefixo + 'encontrados'); }
+            if (cfg === CFG_ANPP_ARQUIVADOS) ['analisados', 'encontrados', 'nao_verificados', 'analisando'].forEach(k => store.removeItem(cfg.prefixo + k));
             if (cfg === CFG_JUNTADAS) {
                 ['urgencia', 'para_realizar', 'outros_indicadores'].forEach(c => {
                     store.removeItem(cfg.prefixo + c);
@@ -14444,8 +14470,23 @@
         doc.text(TITULO_ANPP_ARQUIVADOS, m, m + 2);
         const rotuloInfo = desenharRotuloBloco(doc, m, m + 8, rotuloBloco);
         doc.setFont('PublicSans', 'normal'); doc.setFontSize(9); doc.setTextColor(...COR.tintaSec);
-        doc.text(`Extraído em ${hoje} às ${hora}  •  ${analisados} processo(s) com medidas ativas analisado(s)`, m, rotuloInfo.y);
-        const yLinha = rotuloInfo.y + 3.5;
+        // Pergunta do usuário: "8 analisados" ao lado de "7 arquivados" confundia. Deixa
+        // claro que é o total de processos CONSULTADOS (arquivados ou não) e, quando
+        // houver, quantos não puderam ser verificados (em vermelho — o total do card
+        // pode estar subestimado).
+        const naoVerif = parseInt(store.getItem(CFG_ANPP_ARQUIVADOS.prefixo + 'nao_verificados') || '0', 10);
+        const textoBase = `Extraído em ${hoje} às ${hora}  •  ${analisados} processo(s) consultado(s), arquivados ou não`;
+        doc.text(textoBase, m, rotuloInfo.y);
+        // Aviso em linha própria (lado a lado, a largura medida da fonte embutida não é
+        // confiável e o texto sobrepunha).
+        let yAviso = rotuloInfo.y;
+        if (naoVerif > 0) {
+            yAviso += 4.5;
+            doc.setFont('PublicSans', 'bold'); doc.setTextColor(...COR.vermelho);
+            doc.text(`${naoVerif} processo(s) não verificado(s) — o total abaixo pode estar subestimado (ver log)`, m, yAviso);
+            doc.setFont('PublicSans', 'normal'); doc.setTextColor(...COR.tintaSec);
+        }
+        const yLinha = yAviso + 3.5;
         doc.setDrawColor(...COR.azul); doc.setLineWidth(0.5); doc.line(m, yLinha, pw - m, yLinha);
 
         const gap = 6;
