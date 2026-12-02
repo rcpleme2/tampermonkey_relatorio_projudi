@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.65
+// @version      26.66
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5150,7 +5150,6 @@
         'A secretaria deverá revisar os processos de ANPP arquivados com medidas ativas e providenciar as correções necessárias.',
     ];
     const LIMITE_TABELA_ANPP_ARQUIVADOS = 15;
-    const CONCORRENCIA_ANALISE_ANPP = 3;
 
     // Linha da tabela (9 <td> diretos, mesma estrutura de extrairLinhaTransacaoPenal):
     // guarda também o href do processo (tds[0] a.link) — é por ele que a análise oculta
@@ -5240,12 +5239,17 @@
         // O Projudi responde em windows-1252 (acentos em "Status" de outros valores).
         const html = new TextDecoder('windows-1252').decode(await resp.arrayBuffer());
         const status = extrairStatusProcessoDeHtml(html);
-        if (!status) throw new Error('campo "Status" não encontrado (sessão expirada?)');
+        if (!status) {
+            // Diagnóstico: o que veio no lugar da página do processo (link _tj vencido,
+            // sessão expirada, tela de erro...).
+            const titulo = norm(((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html) || [])[1]) || '(sem título)');
+            throw new Error(`campo "Status" não encontrado na resposta (${html.length} caracteres, título "${titulo}", url final ${resp.url || url})`);
+        }
         return status;
     }
 
     // cfg.aoTerminarColeta: paginação terminou — abre cada processo ainda não analisado
-    // (sem statusProcesso) em segundo plano, CONCORRENCIA_ANALISE_ANPP por vez, e regrava
+    // (sem statusProcesso) em segundo plano, um por vez, e regrava
     // os dados só com os arquivados (pagina_0). Registros já analisados numa coleta
     // anterior (outra unidade da automação) vêm com statusProcesso e são mantidos.
     async function analisarAnppArquivadosEAvancar() {
@@ -5264,28 +5268,38 @@
             logPainelAviso(`[Projudi ANPP Arquivados] DIAGNÓSTICO — nenhum registro com Status da Transação Penal ATIVA. Valores lidos: ${JSON.stringify(valoresStatus)}; cabeçalho: ${cab}; colunas usadas: ${JSON.stringify(colunasAnppArquivados(tabela))}`);
             logPainelAviso(`[Projudi ANPP Arquivados] DIAGNÓSTICO — 1º registro: ${JSON.stringify(todos[0]).slice(0, 1500)}`);
         }
-        logPainel(`[Projudi ANPP Arquivados] analisando em segundo plano o status de ${pendentes.length} processo(s) com medidas ativas`);
-        let feitos = 0, falhas = 0, proximo = 0;
-        const trabalhador = async () => {
-            while (proximo < pendentes.length) {
-                const d = pendentes[proximo++];
-                for (let tentativa = 1; tentativa <= 2 && !d.statusProcesso; tentativa++) {
-                    try {
-                        if (!d.url) throw new Error('sem link do processo');
-                        d.statusProcesso = await buscarStatusProcesso(d.url);
-                    } catch (err) {
-                        if (tentativa === 2) {
-                            falhas++;
-                            logPainelAviso(`[Projudi ANPP Arquivados] não foi possível verificar ${d.processo}: ${err.message}`);
-                        }
-                    }
-                }
-                feitos++;
-                store.setItem(p + 'ts', String(Date.now())); // evita falso travamento no watchdog
-                atualizarStatus(`Analisando processos em segundo plano: ${feitos} de ${pendentes.length}...`);
+        // Um processo por vez, com log de cada consulta (pedido do usuário, mesmo padrão do
+        // Formulário de Risco). NÃO usar Array.from(..., fn) aqui: o Projudi carrega o
+        // Prototype.js, que troca Array.from por uma versão que IGNORA a função — a
+        // v26.61-65 criava os "trabalhadores" assim, nenhum rodava e a análise concluía
+        // "0 arquivados" no mesmo segundo, sem consultar nada (relato do usuário).
+        let falhas = 0, sucessos = 0, interrompido = false;
+        for (let i = 0; i < pendentes.length; i++) {
+            const d = pendentes[i];
+            store.setItem(p + 'ts', String(Date.now())); // evita falso travamento no watchdog
+            let erro = null;
+            for (let tentativa = 1; tentativa <= 2 && !d.statusProcesso; tentativa++) {
+                try {
+                    if (!d.url) throw new Error('link do processo não encontrado na lista');
+                    d.statusProcesso = await buscarStatusProcesso(d.url);
+                } catch (err) { erro = err; }
             }
-        };
-        await Promise.all(Array.from({ length: CONCORRENCIA_ANALISE_ANPP }, trabalhador));
+            if (d.statusProcesso) {
+                sucessos++;
+                atualizarStatus(`Consultando processo ${i + 1} de ${pendentes.length} — ${d.processo}: ${d.statusProcesso}${ehAnppArquivado(d) ? ' ✱' : ''}`);
+            } else {
+                falhas++;
+                logPainelAviso(`[Projudi ANPP Arquivados] ${i + 1} de ${pendentes.length} — ${d.processo}: não verificado — ${erro ? erro.message : 'sem resposta'}`);
+                // As 3 primeiras consultas falharam e nenhuma deu certo: não insiste nos
+                // demais (evita dezenas de requisições inúteis ao Projudi).
+                if (!sucessos && falhas >= 3) {
+                    interrompido = true;
+                    logPainelErro(`[Projudi ANPP Arquivados] as 3 primeiras consultas falharam — análise interrompida. Envie o log para ajuste.`);
+                    break;
+                }
+            }
+            await new Promise(ok => setTimeout(ok, 150));
+        }
 
         const arquivados = todos.filter(ehAnppArquivado);
         const nPaginas = parseInt(store.getItem(p + 'num_paginas') || '0', 10);
@@ -5296,11 +5310,12 @@
         await idbSet(p + 'pagina_0', arquivados);
         store.setItem(p + 'num_paginas', '1');
         store.setItem(p + 'total_registros', String(arquivados.length));
-        store.setItem(p + 'analisados', String(parseInt(store.getItem(p + 'analisados') || '0', 10) + pendentes.length));
+        store.setItem(p + 'analisados', String(parseInt(store.getItem(p + 'analisados') || '0', 10) + sucessos));
         store.setItem(p + 'coletado', '1');
-        const msgFalhas = falhas ? ` — ${falhas} não verificado(s), ver log` : '';
+        const naoVerificados = pendentes.filter(d => !d.statusProcesso).length;
+        const msgFalhas = naoVerificados ? ` — ${naoVerificados} não verificado(s)${interrompido ? ' (análise interrompida)' : ''}, ver log` : '';
         atualizarStatus(`Análise concluída: ${arquivados.length} ANPP(s) arquivado(s) com medidas ativas${msgFalhas}.`);
-        logPainel(`[Projudi ANPP Arquivados] ${pendentes.length} analisado(s), ${arquivados.length} arquivado(s) no total acumulado${msgFalhas}`);
+        logPainel(`[Projudi ANPP Arquivados] ${sucessos} analisado(s), ${arquivados.length} arquivado(s) no total acumulado${msgFalhas}`);
         avancarAutomacao(cfg);
     }
 
