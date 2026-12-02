@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.67
+// @version      26.68
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5262,6 +5262,13 @@
     // PROVISORIAMENTE", pedido do usuário) — linhas ainda não analisadas (análise
     // interrompida por navegação/reload) nunca entram no relatório.
     function ehAnppArquivado(d) { return ehAnppComCondicaoAtiva(d) && /\barquivado\b/i.test((d && d.statusProcesso) || ''); }
+    // Análise oculta em curso (marcador renovado a cada processo consultado). Vale por 2
+    // minutos sem renovação — se a página for fechada no meio, não trava o PDF para
+    // sempre (os registros não consultados simplesmente não entram no relatório).
+    function anppAnaliseEmAndamento() {
+        const ts = parseInt(store.getItem(CFG_ANPP_ARQUIVADOS.prefixo + 'analisando') || '0', 10);
+        return !!ts && (Date.now() - ts) < 2 * 60 * 1000;
+    }
     function ehArquivadoProvisoriamente(d) { return /arquivado\s+provisoriamente/i.test((d && d.statusProcesso) || ''); }
 
     let diagnosticosStatusAnpp = 0;
@@ -5292,6 +5299,13 @@
     async function analisarAnppArquivadosEAvancar() {
         const cfg = CFG_ANPP_ARQUIVADOS;
         const p = cfg.prefixo;
+        // Pedido do usuário: o relatório só pode ser gerado DEPOIS das consultas
+        // individuais. criarColetor já marcou "coletado" ao fim da paginação (com os
+        // registros brutos, ainda não consultados) — desfaz isso e sinaliza a análise em
+        // andamento (ver anppAnaliseEmAndamento), que bloqueia os botões de PDF/planilha.
+        store.removeItem(p + 'coletado');
+        store.setItem(p + 'analisando', String(Date.now()));
+        desabilitarBotoes(true);
         const todos = await lerDadosDe(p);
         const pendentes = todos.filter(d => !d.statusProcesso && ehAnppComCondicaoAtiva(d));
         const valoresStatus = [...new Set(todos.map(d => d.statusCondicao || '(vazio)'))].slice(0, 8);
@@ -5315,6 +5329,7 @@
         for (let i = 0; i < pendentes.length; i++) {
             const d = pendentes[i];
             store.setItem(p + 'ts', String(Date.now())); // evita falso travamento no watchdog
+            store.setItem(p + 'analisando', String(Date.now()));
             let erro = null;
             for (let tentativa = 1; tentativa <= 2 && !d.statusProcesso; tentativa++) {
                 try {
@@ -5350,6 +5365,8 @@
         store.setItem(p + 'total_registros', String(arquivados.length));
         store.setItem(p + 'analisados', String(parseInt(store.getItem(p + 'analisados') || '0', 10) + sucessos));
         store.setItem(p + 'coletado', '1');
+        store.removeItem(p + 'analisando');
+        desabilitarBotoes(false);
         const naoVerificados = pendentes.filter(d => !d.statusProcesso).length;
         const msgFalhas = naoVerificados ? ` — ${naoVerificados} não verificado(s)${interrompido ? ' (análise interrompida)' : ''}, ver log` : '';
         atualizarStatus(`Análise concluída: ${arquivados.length} ANPP(s) arquivado(s) com medidas ativas${msgFalhas}.`);
@@ -5376,7 +5393,10 @@
         larguras: [{ wch: 26 }, { wch: 34 }, { wch: 30 }, { wch: 40 }, { wch: 14 }, { wch: 18 }, { wch: 20 }],
         extrai: extrairLinhaAnppArquivados,
         linha: (d) => [d.processo, d.nomeParte, d.classe, d.medidas, d.dataInicio, d.statusCondicao, d.statusProcesso],
-        pdfCustom: (dados) => gerarPDFAnppArquivados(dados.filter(ehAnppArquivado)),
+        pdfCustom: (dados) => {
+            if (anppAnaliseEmAndamento()) throw new Error('aguarde o fim da consulta dos processos');
+            gerarPDFAnppArquivados(dados.filter(ehAnppArquivado));
+        },
         pdf: {
             titulo: TITULO_ANPP_ARQUIVADOS,
             dataCampo: 'dataInicio',
@@ -21347,7 +21367,7 @@
         anexarDadosAtivos(CFG_TRANSACAO_PENAL, CFG_TRANSACAO_PENAL_ATIVOS);
         anexarDadosAtivos(CFG_SUSPENSAO_COND_PROCESSO, CFG_SUSPENSAO_COND_PROCESSO_ATIVOS);
         const secaoAnpp = secoes.find(s => s.cfg === CFG_ANPP_ARQUIVADOS);
-        if (secaoAnpp) secaoAnpp.dados = secaoAnpp.dados.filter(ehAnppArquivado);
+        if (secaoAnpp) secaoAnpp.dados = anppAnaliseEmAndamento() ? [] : secaoAnpp.dados.filter(ehAnppArquivado);
         // Cada grupo (FAMÍLIA / VIJ - Seção Cível / VIJ - Seção Infracional) conta só os
         // registros das unidades da sua atribuição (ver foraDaAtribuicao) — também limpa
         // coletas antigas, feitas antes de a automação pular os itens da outra seção.
@@ -21416,6 +21436,7 @@
     // Processos Ativos (lerMapaAtivos): aquele mapa só é gravado quando a opção "Ativos"
     // está marcada e pode não refletir todas as atribuições realmente coletadas.
     async function baixarPDFConjunto(modo) {
+        if (anppAnaliseEmAndamento()) { alert('Aguarde: os processos de ANPP ainda estão sendo consultados um a um. O relatório será liberado ao final da consulta.'); return; }
         logPainel(`▶ Gerando PDF conjunto (modo="${modo}")`);
         const secoes = await secoesColetadas();
         if (!secoes.length) { alert('Nenhum dado coletado ainda.'); return; }
@@ -21629,6 +21650,7 @@
     // — ver comentário lá), então o Word segue a mesma ordem do PDF/Excel sem precisar
     // reordenar nada aqui.
     async function baixarWordConjunto() {
+        if (anppAnaliseEmAndamento()) { alert('Aguarde: os processos de ANPP ainda estão sendo consultados um a um. O relatório será liberado ao final da consulta.'); return; }
         const secoes = await secoesColetadas();
         if (!secoes.length) { alert('Nenhum dado coletado ainda.'); return; }
         try {
@@ -21828,8 +21850,18 @@
         }
 
         painel.querySelector('#pa-iniciar').disabled = emCurso;
-        painel.querySelector('#pa-pdf').disabled = total === 0;
-        painel.querySelector('#pa-tabelas').disabled = total === 0;
+        // ANPPs Arquivados: nada de PDF enquanto os processos ainda estão sendo
+        // consultados (os registros gravados até lá são brutos, não analisados); depois,
+        // libera também com zero arquivados (resultado válido — ver mostrarSeVazio).
+        const anppEmAnalise = anppAnaliseEmAndamento();
+        const anppZeroValido = foiColetado(CFG_ANPP_ARQUIVADOS) && CFG_ANPP_ARQUIVADOS.mostrarSeVazio;
+        const semDadosParaPDF = anppEmAnalise || (total === 0 && !anppZeroValido);
+        ['#pa-pdf', '#pa-tabelas'].forEach(sel => {
+            const b = painel.querySelector(sel);
+            b.disabled = semDadosParaPDF;
+            if (anppEmAnalise) b.dataset.tituloOriginal = b.dataset.tituloOriginal || b.title;
+            b.title = anppEmAnalise ? 'Aguarde: consultando os processos de ANPP um a um' : (b.dataset.tituloOriginal || b.title);
+        });
         // "Pular extração atual" só aparece com a automação em curso — é a válvula de
         // escape para quando a coleta trava (ver pularRelatorioAtual).
         const btnPular = painel.querySelector('#pa-pular');
