@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.64
+// @version      26.65
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5158,14 +5158,43 @@
     // Transação Penal"), não de cada medida — na amostra real há condições ativas com
     // todas as medidas NÃO CUMPRIDA. Por isso guarda TODAS as medidas da tabela aninhada
     // (tds[5]) com o status de cada uma, ex. "Comparecimento em juízo (ATIVA)".
+    //
+    // Colunas achadas pelo TEXTO do cabeçalho (posições da amostra só como reserva) —
+    // mesma lição do branch do Formulário de Risco: posição fixa tirada de uma amostra
+    // pode não bater com a lista real (aqui a automação marca "Situação do Processo:
+    // Todos", que a amostra não tinha), e o filtro de ATIVA descartava tudo em silêncio.
+    const COLUNAS_PADRAO_ANPP = { processo: 0, parte: 1, classe: 3, medidas: 5, dataInicio: 6, status: 8 };
+    const _colunasAnppPorTabela = new WeakMap();
+    function colunasAnppArquivados(tabela) {
+        if (!tabela) return COLUNAS_PADRAO_ANPP;
+        if (_colunasAnppPorTabela.has(tabela)) return _colunasAnppPorTabela.get(tabela);
+        const ths = [...tabela.querySelectorAll(':scope > thead > tr > th')];
+        const idx = (re, padrao) => { const k = ths.findIndex(th => re.test(norm(th.textContent))); return k >= 0 ? k : padrao; };
+        const col = {
+            processo: idx(/^processo$/i, 0),
+            parte: idx(/^nome da parte$/i, 1),
+            classe: idx(/^classe processual$/i, 3),
+            // A coluna "Medidas" tem uma tabela aninhada no próprio <th>.
+            medidas: (() => { const k = ths.findIndex(th => th.querySelector('table') || /^medidas/i.test(norm(th.textContent))); return k >= 0 ? k : 5; })(),
+            dataInicio: idx(/^data de in[íi]cio$/i, 6),
+            status: idx(/^status da transa[çc][ãa]o penal$/i, 8),
+        };
+        _colunasAnppPorTabela.set(tabela, col);
+        return col;
+    }
     function extrairLinhaAnppArquivados(tds, atuacao) {
         if (tds.length < 9) return null;
-        const processoBruto = textoCelula(tds[0]);
-        const processo = (processoBruto.match(/\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/) || [processoBruto])[0];
+        const col = colunasAnppArquivados(tds[0] && tds[0].closest ? tds[0].closest('table.resultTable') : null);
+        const reNumero = /\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/;
+        const tdsArr = [...tds];
+        const celProc = (tds[col.processo] && reNumero.test(tds[col.processo].textContent || '')) ? tds[col.processo]
+            : tdsArr.find(td => reNumero.test(td.textContent || ''));
+        if (!celProc) return null;
+        const processo = (textoCelula(celProc).match(reNumero) || [''])[0];
         if (!processo) return null;
-        const link = tds[0].querySelector('a[href*="processo.do"]') || tds[0].querySelector('a[href]');
+        const link = celProc.querySelector('a[href*="processo.do"]') || celProc.querySelector('a[href]');
         const medidas = [];
-        (tds[5] ? [...tds[5].querySelectorAll('tr')] : []).forEach(tr => {
+        (tds[col.medidas] ? [...tds[col.medidas].querySelectorAll('tr')] : []).forEach(tr => {
             const c = tr.querySelectorAll('td');
             if (c.length < 2) return;
             const nome = norm(c[0].textContent);
@@ -5175,11 +5204,11 @@
         return {
             processo,
             url: link ? link.href : '',
-            nomeParte: textoCelula(tds[1]),
-            classe: textoCelula(tds[3]),
+            nomeParte: textoCelula(tds[col.parte]),
+            classe: textoCelula(tds[col.classe]),
             medidas: medidas.join('; '),
-            dataInicio: textoCelula(tds[6]),
-            statusCondicao: textoCelula(tds[8]),
+            dataInicio: textoCelula(tds[col.dataInicio]),
+            statusCondicao: norm(textoCelula(tds[col.status])),
             statusProcesso: '',
             atuacao: atuacao || '',
             competencia: competenciaDe(atuacao),
@@ -5198,7 +5227,7 @@
 
     // Pedido do usuário: o critério de "medida ativa" é a coluna "Status da Transação
     // Penal" da listagem (statusCondicao) = ATIVA.
-    function ehAnppComCondicaoAtiva(d) { return /^ativa$/i.test(((d && d.statusCondicao) || '').trim()); }
+    function ehAnppComCondicaoAtiva(d) { return /\bativa\b/i.test(norm((d && d.statusCondicao) || '')); }
     // Só conta o que a análise oculta confirmou como arquivado (inclui "ARQUIVADO
     // PROVISORIAMENTE", pedido do usuário) — linhas ainda não analisadas (análise
     // interrompida por navegação/reload) nunca entram no relatório.
@@ -5224,6 +5253,17 @@
         const p = cfg.prefixo;
         const todos = await lerDadosDe(p);
         const pendentes = todos.filter(d => !d.statusProcesso && ehAnppComCondicaoAtiva(d));
+        const valoresStatus = [...new Set(todos.map(d => d.statusCondicao || '(vazio)'))].slice(0, 8);
+        atualizarStatus(`Lista lida: ${todos.length} registro(s); ${todos.filter(ehAnppComCondicaoAtiva).length} com Status da Transação Penal ATIVA; ${pendentes.length} a analisar`);
+        store.setItem(p + 'encontrados', String(todos.length));
+        // Nunca concluir "zero" em silêncio quando a lista tinha registros mas nenhum foi
+        // reconhecido como ATIVA — registra o formato da tabela lida para ajuste.
+        if (todos.length && !todos.some(ehAnppComCondicaoAtiva)) {
+            const tabela = tabelaTransacaoPenal();
+            const cab = tabela ? [...tabela.querySelectorAll(':scope > thead > tr > th')].map(th => norm(th.textContent)).join(' | ') : '(tabela não encontrada)';
+            logPainelAviso(`[Projudi ANPP Arquivados] DIAGNÓSTICO — nenhum registro com Status da Transação Penal ATIVA. Valores lidos: ${JSON.stringify(valoresStatus)}; cabeçalho: ${cab}; colunas usadas: ${JSON.stringify(colunasAnppArquivados(tabela))}`);
+            logPainelAviso(`[Projudi ANPP Arquivados] DIAGNÓSTICO — 1º registro: ${JSON.stringify(todos[0]).slice(0, 1500)}`);
+        }
         logPainel(`[Projudi ANPP Arquivados] analisando em segundo plano o status de ${pendentes.length} processo(s) com medidas ativas`);
         let feitos = 0, falhas = 0, proximo = 0;
         const trabalhador = async () => {
@@ -5268,7 +5308,9 @@
         prefixo: 'projudi_anpparquivados_',
         // "Zero arquivados" só é informação útil onde há ANPP com medida ativa (a busca
         // achou processos para analisar) — em vara criminal sem ANPP a seção não aparece.
-        get mostrarSeVazio() { return parseInt(store.getItem(this.prefixo + 'analisados') || '0', 10) > 0; },
+        // Zero também é resultado (pedido do usuário: botões do PDF ficavam desabilitados)
+        // sempre que a busca de ANPP trouxe registros.
+        get mostrarSeVazio() { return parseInt(store.getItem(this.prefixo + 'encontrados') || '0', 10) > 0; },
         situacaoProcesso: 'todos',
         semIteracaoMotivo: true,
         detecta: () => !!tabelaTransacaoPenal() && tipoTransacaoPenalSelecionado() === 'B',
@@ -7260,7 +7302,7 @@
             store.removeItem(KEY_ATUACOES);
             store.removeItem(cfg.prefixo + 'total_identificado');
             store.removeItem(cfg.prefixo + 'total_identificado_por_unidade');
-            if (cfg === CFG_ANPP_ARQUIVADOS) store.removeItem(cfg.prefixo + 'analisados');
+            if (cfg === CFG_ANPP_ARQUIVADOS) { store.removeItem(cfg.prefixo + 'analisados'); store.removeItem(cfg.prefixo + 'encontrados'); }
             if (cfg === CFG_JUNTADAS) {
                 ['urgencia', 'para_realizar', 'outros_indicadores'].forEach(c => {
                     store.removeItem(cfg.prefixo + c);
