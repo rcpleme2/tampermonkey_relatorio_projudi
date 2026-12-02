@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.68
+// @version      26.69
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5230,6 +5230,17 @@
         const m = /<label[^>]*>\s*Status\s*:?\s*<\/label>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i.exec(ini >= 0 ? txt.slice(ini) : txt);
         const porRegex = m ? norm(m[1].replace(/<[^>]+>/g, ' ')) : '';
         if (porRegex) return porRegex;
+        // Formato confirmado pelo usuário: o valor vem num
+        // <span style="color: red; font-weight: bold;"> ARQUIVADO </span> (com quebras de
+        // linha em volta). Pega o 1º span vermelho logo DEPOIS do rótulo "Status" — não o
+        // 1º vermelho da página: "Prioridade" também é vermelha no cabeçalho do processo.
+        const rotulo = /Status\s*(?::|&nbsp;|\s)*<\/(?:label|td|th|b|strong)>/i.exec(txt);
+        if (rotulo) {
+            const depois = txt.slice(rotulo.index, rotulo.index + 2000);
+            const sp = /<span[^>]*style\s*=\s*["'][^"']*color\s*:\s*red[^"']*["'][^>]*>([\s\S]*?)<\/span>/i.exec(depois);
+            const valor = sp ? norm(sp[1].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ')) : '';
+            if (valor) return valor;
+        }
         if (typeof DOMParser === 'undefined') return '';
         const doc = new DOMParser().parseFromString(txt, 'text/html');
         const tabela = doc.getElementById('informacoesProcessuais');
