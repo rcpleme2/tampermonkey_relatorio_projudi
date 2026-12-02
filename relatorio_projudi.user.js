@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.62
+// @version      26.63
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5287,11 +5287,11 @@
             dataCampo: 'dataInicio',
             processoCampo: 'processo',
             colunas: [
+                // Pedido do usuário: sem "Data de Início"/"Status da Transação Penal" na
+                // tabela do PDF (continuam na planilha Excel).
                 { header: 'Processo', width: 40, get: (d) => d.processo },
-                { header: 'Investigado', width: 52, get: (d) => d.nomeParte },
-                { header: 'Data de Início', width: 20, get: (d) => d.dataInicio },
-                { header: 'Status da Transação Penal', width: 30, get: (d) => d.statusCondicao },
-                { header: 'Status do Processo', width: 34, get: (d) => d.statusProcesso },
+                { header: 'Investigado', width: 82, get: (d) => d.nomeParte },
+                { header: 'Status do Processo', width: 40, get: (d) => d.statusProcesso },
             ],
         },
     };
