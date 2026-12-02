@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.70
+// @version      26.71
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5290,14 +5290,13 @@
 
     let diagnosticosStatusAnpp = 0;
     function naoVerificadosRodada(pendentes) { return pendentes.filter(d => !d.statusProcesso).length; }
-    // Processo sem linha "Status" no cabeçalho — hipótese a partir do log real (v26.69):
-    // a leitura só falhava nos processos mais recentes e só dava certo em ARQUIVADO/
-    // SUSPENSO, sinal de que o Projudi só mostra o Status (em vermelho) quando há uma
-    // situação especial. Página válida do processo (tabela do cabeçalho presente) sem
-    // "Status" e sem nenhuma menção a arquivamento nessa tabela => não arquivado.
+    // Processo sem linha "Status" no cabeçalho — confirmado pelo usuário: processo ATIVO
+    // não tem essa linha (o Projudi só mostra o Status, em vermelho, em situação
+    // especial: arquivado, suspenso...). Regra do usuário: só conta como arquivado se
+    // houver a linha Status. Página válida do processo (tabela do cabeçalho presente)
+    // sem "Status" => ativo.
     // Sem a palavra "arquivado" de propósito — ehAnppArquivado casa por ela.
-    const STATUS_SEM_DESTAQUE_ANPP = 'SEM STATUS EM DESTAQUE (ativo)';
-    let diagnosticoSemStatusLogado = false;
+    const STATUS_SEM_DESTAQUE_ANPP = 'ATIVO (sem linha Status)';
     async function buscarStatusProcesso(url) {
         const resp = await fetch(url, { credentials: 'same-origin' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -5305,14 +5304,7 @@
         const html = new TextDecoder('windows-1252').decode(await resp.arrayBuffer());
         const status = extrairStatusProcessoDeHtml(html);
         const tabelaCab = status ? '' : tabelaInformacoesProcessuaisHtml(html);
-        if (!status && tabelaCab && !/arquivad/i.test(tabelaCab.replace(/<[^>]+>/g, ' '))) {
-            // 1 vez por rodada: registra a tabela, para confirmar a hipótese no log.
-            if (!diagnosticoSemStatusLogado) {
-                diagnosticoSemStatusLogado = true;
-                logPainel(`[Projudi ANPP Arquivados] processo sem linha "Status" no cabeçalho (tratado como não arquivado) — tabela: ${trechoDiagnosticoStatus(html)}`);
-            }
-            return STATUS_SEM_DESTAQUE_ANPP;
-        }
+        if (!status && tabelaCab) return STATUS_SEM_DESTAQUE_ANPP;
         if (!status) {
             // Diagnóstico: o que veio no lugar da página do processo (link _tj vencido,
             // sessão expirada, tela de erro...).
@@ -5361,7 +5353,6 @@
         // "0 arquivados" no mesmo segundo, sem consultar nada (relato do usuário).
         let falhas = 0, sucessos = 0, interrompido = false;
         diagnosticosStatusAnpp = 0;
-        diagnosticoSemStatusLogado = false;
         for (let i = 0; i < pendentes.length; i++) {
             const d = pendentes[i];
             store.setItem(p + 'ts', String(Date.now())); // evita falso travamento no watchdog
