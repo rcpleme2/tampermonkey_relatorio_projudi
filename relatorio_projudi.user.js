@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.61
+// @version      26.62
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5196,9 +5196,14 @@
         return m ? norm(m[1].replace(/<[^>]+>/g, ' ')) : '';
     }
 
-    // Só conta o que a análise oculta confirmou como arquivado — linhas ainda não
-    // analisadas (análise interrompida por navegação/reload) nunca entram no relatório.
-    function ehAnppArquivado(d) { return /\barquivado\b/i.test((d && d.statusProcesso) || ''); }
+    // Pedido do usuário: o critério de "medida ativa" é a coluna "Status da Transação
+    // Penal" da listagem (statusCondicao) = ATIVA.
+    function ehAnppComCondicaoAtiva(d) { return /^ativa$/i.test(((d && d.statusCondicao) || '').trim()); }
+    // Só conta o que a análise oculta confirmou como arquivado (inclui "ARQUIVADO
+    // PROVISORIAMENTE", pedido do usuário) — linhas ainda não analisadas (análise
+    // interrompida por navegação/reload) nunca entram no relatório.
+    function ehAnppArquivado(d) { return ehAnppComCondicaoAtiva(d) && /\barquivado\b/i.test((d && d.statusProcesso) || ''); }
+    function ehArquivadoProvisoriamente(d) { return /arquivado\s+provisoriamente/i.test((d && d.statusProcesso) || ''); }
 
     async function buscarStatusProcesso(url) {
         const resp = await fetch(url, { credentials: 'same-origin' });
@@ -5218,7 +5223,7 @@
         const cfg = CFG_ANPP_ARQUIVADOS;
         const p = cfg.prefixo;
         const todos = await lerDadosDe(p);
-        const pendentes = todos.filter(d => !d.statusProcesso);
+        const pendentes = todos.filter(d => !d.statusProcesso && ehAnppComCondicaoAtiva(d));
         logPainel(`[Projudi ANPP Arquivados] analisando em segundo plano o status de ${pendentes.length} processo(s) com medidas ativas`);
         let feitos = 0, falhas = 0, proximo = 0;
         const trabalhador = async () => {
@@ -5282,11 +5287,11 @@
             dataCampo: 'dataInicio',
             processoCampo: 'processo',
             colunas: [
-                { header: 'Processo', width: 36, get: (d) => d.processo },
-                { header: 'Investigado', width: 38, get: (d) => d.nomeParte },
-                { header: 'Medidas (status)', width: 56, get: (d) => d.medidas },
-                { header: 'Data de Início', width: 18, get: (d) => d.dataInicio },
-                { header: 'Status do Processo', width: 24, get: (d) => d.statusProcesso },
+                { header: 'Processo', width: 40, get: (d) => d.processo },
+                { header: 'Investigado', width: 52, get: (d) => d.nomeParte },
+                { header: 'Data de Início', width: 20, get: (d) => d.dataInicio },
+                { header: 'Status da Transação Penal', width: 30, get: (d) => d.statusCondicao },
+                { header: 'Status do Processo', width: 34, get: (d) => d.statusProcesso },
             ],
         },
     };
@@ -14320,7 +14325,14 @@
         const gap = 6;
         const kY = yLinha + 7;
         const kH = 28;
-        desenharCard(doc, m, kY, (uw - gap) / 2, kH, 'Feitos arquivados com medidas ativas', String(r.length), [], true, COR.vermelho, COR.vermelho);
+        const kW = (uw - gap) / 2;
+        desenharCard(doc, m, kY, kW, kH, 'Feitos arquivados com medidas ativas', String(r.length), [], true, COR.vermelho, COR.vermelho);
+        // Pedido do usuário: card separado para "ARQUIVADO PROVISORIAMENTE" (já incluídos
+        // no total acima), só quando houver algum.
+        const provisorios = r.filter(ehArquivadoProvisoriamente).length;
+        if (provisorios > 0) {
+            desenharCard(doc, m + kW + gap, kY, kW, kH, 'Arquivados provisoriamente', String(provisorios), [], true, COR.ambar);
+        }
 
         let yObs = kY + kH + gap;
         if (r.length > 0) {
