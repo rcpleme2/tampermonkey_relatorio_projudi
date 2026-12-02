@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.77
+// @version      26.78
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -15116,7 +15116,11 @@
         doc.text(cfg.fonar.titulo, m, m + 2);
         const rotuloInfo = desenharRotuloBloco(doc, m, m + 8, rotuloBloco);
         doc.setFont('PublicSans', 'normal'); doc.setFontSize(9); doc.setTextColor(...COR.tintaSec);
-        doc.text(`Extraído em ${hoje} às ${hora}  •  ${cfg.fonar.filtroDescricao}`, m, rotuloInfo.y);
+        // Reduz a letra até a frase caber entre as margens (a da MPU suspensa é mais longa
+        // e passava da margem direita — relato do usuário).
+        const subtitulo = `Extraído em ${hoje} às ${hora}  •  ${cfg.fonar.filtroDescricao}`;
+        for (let tam = 9; tam > 6 && doc.getTextWidth(subtitulo) > uw; tam -= 0.25) doc.setFontSize(tam - 0.25);
+        doc.text(subtitulo, m, rotuloInfo.y);
         const yLinha = rotuloInfo.y + 3.5;
         doc.setDrawColor(...COR.azul); doc.setLineWidth(0.5); doc.line(m, yLinha, pw - m, yLinha);
 
