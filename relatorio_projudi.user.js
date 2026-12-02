@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.75
+// @version      26.76
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -14954,7 +14954,6 @@
         const hora = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
         const t = totaisFormularioRisco(overrideUnidadesPDF);
         const sem = r.filter(d => d.situacao === 'Sem formulário').length;
-        const naoVerificados = r.length - sem;
 
         doc.setFillColor(...COR.azul); doc.rect(0, 0, pw, 3, 'F'); doc.setFont('PublicSans', 'bold'); doc.setFontSize(16); doc.setTextColor(...COR.tinta);
         doc.text(TITULO_FORMULARIO_RISCO, m, m + 2);
@@ -14967,29 +14966,29 @@
         const gap = 6;
         const kY = yLinha + 7;
         const kH = 28;
-        const kW = (uw - 2 * gap) / 3;
+        // 2 cards (pedido do usuário: sem o card "Não verificados").
+        const kW = (uw - gap) / 2;
         desenharCard(doc, m, kY, kW, kH, 'MPUs ativas consultadas', String(t.consultados), [`${t.comFormulario} com formulário`], true, COR.azul);
         desenharCard(doc, m + kW + gap, kY, kW, kH, 'Sem formulário', String(sem), [], true, COR.vermelho, sem ? COR.vermelho : undefined);
-        desenharCard(doc, m + 2 * (kW + gap), kY, kW, kH, 'Não verificados', String(naoVerificados), naoVerificados ? ['Conferir manualmente'] : [], true, COR.ambar);
 
-        // Tabela embutida com os 5 primeiros (mesmo limite de Campos Obrigatórios VD).
-        const LIMITE_TABELA_EMBUTIDA_FORMULARIO_RISCO = 5;
+        // Lista embutida: o MÁXIMO de processos que cabe nesta folha deixando espaço para
+        // a observação (pedido do usuário: relatório em 1 folha, observação junto). A
+        // altura de cada linha varia (2 a 5 partes por processo), então ela é medida
+        // numa renderização de rascunho (doc à parte, mesmas larguras/fonte), não estimada.
         let yObs = kY + kH + gap;
         if (r.length > 0) {
-            const tituloTabela = r.length > LIMITE_TABELA_EMBUTIDA_FORMULARIO_RISCO
-                ? `Lista dos Primeiros ${LIMITE_TABELA_EMBUTIDA_FORMULARIO_RISCO} Processos`
-                : 'Lista das MPUs ativas sem Formulário Nacional de Avaliação de Risco';
-            tituloSecao(doc, m, yObs + 4, uw, tituloTabela);
             const colunas = CFG_FORMULARIO_RISCO.pdf.colunas;
             const ctx = { now: agora.getTime() };
-            doc.autoTable({
+            const corpo = r.map(d => {
+                const o = {};
+                colunas.forEach((c, i) => { o['k' + i] = String(c.get(d, ctx) ?? ''); });
+                return o;
+            });
+            const startY = yObs + 8;
+            const opcoesTabela = (body, extra) => Object.assign({
                 columns: colunas.map((c, i) => ({ header: c.header, dataKey: 'k' + i })),
-                body: r.slice(0, LIMITE_TABELA_EMBUTIDA_FORMULARIO_RISCO).map(d => {
-                    const o = {};
-                    colunas.forEach((c, i) => { o['k' + i] = String(c.get(d, ctx) ?? ''); });
-                    return o;
-                }),
-                startY: yObs + 8,
+                body,
+                startY,
                 margin: { left: m, right: m, top: m, bottom: 14 },
                 theme: 'grid',
                 styles: { font: 'PublicSans', fontSize: 7.5, cellPadding: 1.6, textColor: COR.tintaSec,
@@ -14997,11 +14996,33 @@
                 headStyles: { fillColor: COR.azul, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 },
                 alternateRowStyles: { fillColor: COR.cartao },
                 columnStyles: columnStylesEscalados(colunas, uw),
-                didDrawPage: () => desenharRodape(doc, TITULO_FORMULARIO_RISCO, `${hoje} ${hora}`, pw, ph, m, comIndice),
-            });
-            yObs = doc.lastAutoTable.finalY + gap;
+            }, extra);
             const alturaObs = medirAlturaCardObservacao(doc, uw, PARAGRAFOS_OBSERVACAO_FORMULARIO_RISCO);
-            if (yObs + alturaObs <= ph - m) {
+            const limiteTabela = ph - 14 - gap - alturaObs; // fundo máximo da última linha
+            const fundoLinha = [];
+            try {
+                const rascunho = novoDocPDF();
+                rascunho.autoTable(opcoesTabela(corpo.slice(0, 80), {
+                    didDrawCell: (data) => {
+                        if (data.section !== 'body' || data.pageNumber !== 1) return;
+                        const fundo = data.cell.y + data.cell.height;
+                        fundoLinha[data.row.index] = Math.max(fundoLinha[data.row.index] || 0, fundo);
+                    },
+                }));
+            } catch (e) { /* sem rascunho: cai no mínimo de 5 abaixo */ }
+            let n = 0;
+            while (n < fundoLinha.length && fundoLinha[n] != null && fundoLinha[n] <= limiteTabela) n++;
+            if (!fundoLinha.length) n = Math.min(5, r.length);
+            n = Math.max(1, n);
+            const tituloTabela = r.length > n
+                ? `Lista dos Primeiros ${n} Processos (de ${r.length})`
+                : 'Lista das MPUs ativas sem Formulário Nacional de Avaliação de Risco';
+            tituloSecao(doc, m, yObs + 4, uw, tituloTabela);
+            doc.autoTable(opcoesTabela(corpo.slice(0, n), {
+                didDrawPage: () => desenharRodape(doc, TITULO_FORMULARIO_RISCO, `${hoje} ${hora}`, pw, ph, m, comIndice),
+            }));
+            yObs = doc.lastAutoTable.finalY + gap;
+            if (yObs + alturaObs <= ph - 14) {
                 desenharCardObservacao(doc, m, yObs, uw, alturaObs, 'Observação', PARAGRAFOS_OBSERVACAO_FORMULARIO_RISCO, COR.ambar);
             }
         }
