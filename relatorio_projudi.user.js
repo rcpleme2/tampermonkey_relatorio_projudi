@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.73
+// @version      26.74
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -19952,10 +19952,6 @@
         // relatório "pai" (ver secaoCardsExtra em pdfTransacaoPenal/secoesColetadas).
         { key: 'transacaopenalativos', cfg: CFG_TRANSACAO_PENAL_ATIVOS, navAlvo: 'beneficiosmedidas', rotulo: 'Transação Penal — Processo Ativo (Ativas)', rotuloChecklist: 'Transação Penal (Processo Ativo)', curto: 'Transação Penal (Proc. Ativo)', categoriaEspecifica: 'crime', precisaPreencher: true, paiChecklist: 'suspensoesprocessoativo' },
         { key: 'suspcondprocessoativos', cfg: CFG_SUSPENSAO_COND_PROCESSO_ATIVOS, navAlvo: 'beneficiosmedidas', rotulo: 'Suspensão Condicional do Processo — Processo Ativo (Ativas)', rotuloChecklist: 'Susp. Cond. Processo (Processo Ativo)', curto: 'Susp. Cond. Processo (Proc. Ativo)', categoriaEspecifica: 'crime', precisaPreencher: true, paiChecklist: 'suspensoesprocessoativo' },
-        // Pedido do usuário: ANPPs (Condição de Não Persecução Penal, Status ATIVA) cujo
-        // processo está ARQUIVADO — mesma tela/gate dos itens acima (Tipo "B"), com
-        // análise oculta de cada processo ao final (ver CFG_ANPP_ARQUIVADOS).
-        { key: 'anpparquivados', cfg: CFG_ANPP_ARQUIVADOS, navAlvo: 'beneficiosmedidas', rotulo: 'ANPPs Arquivados com Medidas Ativas', curto: 'ANPP Arquivados', categoriaEspecifica: 'crime', precisaPreencher: true },
         // Mesa do Escrivão Criminal, link "Vencidas" do bloco "Prescrições" — ÚLTIMO item
         // de propósito (pedido do usuário: ordem cronológica/seção própria no PDF
         // conjunto segue a ordem de aparição aqui, ver "ordemNaCapa" em gerarPDFConjunto).
@@ -19986,6 +19982,11 @@
         // Escrivão Criminal" (card sem link, ver acharCardCamposObrigatoriosVD); ÚLTIMO
         // da categoria Crime.
         { key: 'camposobrigatoriosvd', cfg: CFG_CAMPOS_OBRIGATORIOS_VD, navAlvo: 'camposobrigatoriosvd', rotulo: 'Campos Obrigatórios Pendentes da Parte (VD)', curto: 'Campos Obrig. VD', categoriaEspecifica: 'crime', precisaPreencher: true },
+        // Pedido do usuário: ANPPs (Condição de Não Persecução Penal, Status ATIVA) cujo
+        // processo está ARQUIVADO — mesma tela/gate dos itens acima (Tipo "B"), com
+        // análise oculta de cada processo ao final (ver CFG_ANPP_ARQUIVADOS). Último da
+        // categoria Crime, abaixo de Campos Obrigatórios (VD) — pedido do usuário.
+        { key: 'anpparquivados', cfg: CFG_ANPP_ARQUIVADOS, navAlvo: 'beneficiosmedidas', rotulo: 'ANPPs Arquivados com Medidas Ativas', curto: 'ANPP Arquivados', categoriaEspecifica: 'crime', precisaPreencher: true },
         // ── Grupo "VIJ - Seção Cível" (pedido do usuário: seção própria no painel, abaixo
         // de Gabinete — ver GRUPOS_AUTOMACAO; substituiu a antiga "VIJ - Seção
         // Infracional"). Sem categoriaEspecifica: aparece em todas as abas; unidade sem
