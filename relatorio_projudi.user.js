@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.71
+// @version      26.72
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -5390,8 +5390,6 @@
         await idbSet(p + 'pagina_0', arquivados);
         store.setItem(p + 'num_paginas', '1');
         store.setItem(p + 'total_registros', String(arquivados.length));
-        store.setItem(p + 'analisados', String(parseInt(store.getItem(p + 'analisados') || '0', 10) + sucessos));
-        store.setItem(p + 'nao_verificados', String(naoVerificadosRodada(pendentes)));
         store.setItem(p + 'coletado', '1');
         store.removeItem(p + 'analisando');
         desabilitarBotoes(false);
@@ -7403,7 +7401,7 @@
             store.removeItem(KEY_ATUACOES);
             store.removeItem(cfg.prefixo + 'total_identificado');
             store.removeItem(cfg.prefixo + 'total_identificado_por_unidade');
-            if (cfg === CFG_ANPP_ARQUIVADOS) ['analisados', 'encontrados', 'nao_verificados', 'analisando'].forEach(k => store.removeItem(cfg.prefixo + k));
+            if (cfg === CFG_ANPP_ARQUIVADOS) ['encontrados', 'analisando'].forEach(k => store.removeItem(cfg.prefixo + k));
             if (cfg === CFG_JUNTADAS) {
                 ['urgencia', 'para_realizar', 'outros_indicadores'].forEach(c => {
                     store.removeItem(cfg.prefixo + c);
@@ -14455,29 +14453,13 @@
         const hoje = agora.toLocaleDateString('pt-BR');
         const hora = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
         const rodape = () => desenharRodape(doc, TITULO_ANPP_ARQUIVADOS, `${hoje} ${hora}`, pw, ph, m, comIndice);
-        const analisados = parseInt(store.getItem(CFG_ANPP_ARQUIVADOS.prefixo + 'analisados') || '0', 10);
 
         doc.setFillColor(...COR.azul); doc.rect(0, 0, pw, 3, 'F'); doc.setFont('PublicSans', 'bold'); doc.setFontSize(16); doc.setTextColor(...COR.tinta);
         doc.text(TITULO_ANPP_ARQUIVADOS, m, m + 2);
+        // Pedido do usuário: cabeçalho só com o nome da seção (sem a linha "Extraído
+        // em ... • N processo(s) consultado(s)"). O rótulo do bloco (PDF conjunto) fica.
         const rotuloInfo = desenharRotuloBloco(doc, m, m + 8, rotuloBloco);
-        doc.setFont('PublicSans', 'normal'); doc.setFontSize(9); doc.setTextColor(...COR.tintaSec);
-        // Pergunta do usuário: "8 analisados" ao lado de "7 arquivados" confundia. Deixa
-        // claro que é o total de processos CONSULTADOS (arquivados ou não) e, quando
-        // houver, quantos não puderam ser verificados (em vermelho — o total do card
-        // pode estar subestimado).
-        const naoVerif = parseInt(store.getItem(CFG_ANPP_ARQUIVADOS.prefixo + 'nao_verificados') || '0', 10);
-        const textoBase = `Extraído em ${hoje} às ${hora}  •  ${analisados} processo(s) consultado(s), arquivados ou não`;
-        doc.text(textoBase, m, rotuloInfo.y);
-        // Aviso em linha própria (lado a lado, a largura medida da fonte embutida não é
-        // confiável e o texto sobrepunha).
-        let yAviso = rotuloInfo.y;
-        if (naoVerif > 0) {
-            yAviso += 4.5;
-            doc.setFont('PublicSans', 'bold'); doc.setTextColor(...COR.vermelho);
-            doc.text(`${naoVerif} processo(s) não verificado(s) — o total abaixo pode estar subestimado (ver log)`, m, yAviso);
-            doc.setFont('PublicSans', 'normal'); doc.setTextColor(...COR.tintaSec);
-        }
-        const yLinha = yAviso + 3.5;
+        const yLinha = rotuloBloco ? rotuloInfo.y - 3.5 : m + 6;
         doc.setDrawColor(...COR.azul); doc.setLineWidth(0.5); doc.line(m, yLinha, pw - m, yLinha);
 
         const gap = 6;
