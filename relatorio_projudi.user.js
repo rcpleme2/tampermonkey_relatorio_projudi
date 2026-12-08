@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.79
+// @version      26.89
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -3199,6 +3199,65 @@
             titulo: TITULO_FONAR_SUSPENSAS,
             tabelaTitulo: 'Tabela discriminada das MPUs suspensas sem Formulário Nacional de Avaliação de Risco',
         }),
+    };
+
+    // ── Crianças e Adolescentes sem Dados Protegidos ────────────────────────────────────
+    // Pedido do usuário: identificar as crianças/adolescentes vítimas cujo cadastro de
+    // parte NÃO está com "Dados Protegidos: Sim". Caminho: Relatórios/Estatísticas >
+    // "Crimes contra crianças e adolescentes" (processo/criminal/
+    // relatorioCrimesContraCriancasAdolescentes.do) → Pesquisar (sem filtro) → para cada
+    // linha da lista, em todas as páginas, consulta OCULTA da "Área da Parte e Outros" (link
+    // da coluna Nome, parteProcesso.do). A aba "Informações Adicionais" é a aba aberta por
+    // padrão e já vem no HTML (.mhtml enviado pelo usuário), então basta um fetch em
+    // segundo plano — o mesmo motor que resolveu os travamentos do FONAR (sem
+    // quadro/iframe oculto; pausa entre consultas; parada após falhas seguidas; retomada
+    // após recarregar a página). Cada linha é um CADASTRO (parte × processo): a mesma
+    // criança pode aparecer em mais de um processo, e a proteção é marcada em cada um.
+    //
+    // Colunas da lista (.mhtml): [0] Processo (<em>) [1] Classe Processual + "(Assunto
+    // Principal)" [2] Data de Distribuição [3] Nome (link parteProcesso.do) [4] Data de
+    // Nascimento [5] Data da Infração [6] Idade no fato — lidas pelo CABEÇALHO.
+    //
+    // Grava só as PENDÊNCIAS (sem proteção / não verificados) em prefixo+'pagina_0' e os
+    // totais consultados por atuação em prefixo+'resumo' (mesmo formato do FONAR).
+    const TITULO_CRIANCAS_SEM_PROTECAO = 'Crianças e Adolescentes sem Dados Protegidos';
+    const PARAGRAFOS_OBSERVACAO_CRIANCAS_SEM_PROTECAO = [
+        'A secretaria deverá providenciar a marcação de "Dados Protegidos" (aba "Informações Adicionais" da Área da Parte) no cadastro das crianças e adolescentes listados, vítimas de crimes, de modo a resguardar sua intimidade, imagem e condições pessoais, nos termos do art. 5º, III, da Lei nº 13.431/2017, do art. 100, parágrafo único, V, do Estatuto da Criança e do Adolescente (Lei nº 8.069/1990), do art. 201, § 6º, do Código de Processo Penal e do art. 14 da Lei Geral de Proteção de Dados Pessoais (Lei nº 13.709/2018), que impõe o tratamento de dados de crianças e adolescentes em seu melhor interesse.',
+        'Recomenda-se, ainda, conferir a marcação no momento do cadastramento das vítimas em novos procedimentos (inquéritos, medidas protetivas e ações penais), evitando que seus dados pessoais fiquem expostos nas consultas processuais.',
+    ];
+    // Coletas anteriores à v26.88 gravaram "Não verificado" — exibe com o nome atual
+    // (pedido do usuário: "Não localizado", igual ao card).
+    const situacaoCriancas = (d) => (d.situacao === 'Não verificado' ? 'Não localizado' : d.situacao);
+    const CFG_CRIANCAS_SEM_PROTECAO = {
+        prefixo: 'projudi_crimescriancas_',
+        // Cada registro é um CADASTRO (criança × processo): a mesma criança em dois
+        // processos, ou duas crianças no mesmo processo, são registros diferentes. Sem
+        // isto lerDadosDe deduplicava por 'processo' e o card "Sem proteção" perdia as
+        // crianças que dividem processo (relato do usuário: 82 no card x 90 reais).
+        chaveDuplicata: ['processo', 'nome'],
+        // "Nenhum cadastro sem proteção" é informação válida — mostra mesmo vazio.
+        mostrarSeVazio: true,
+        // Fluxo dirigido pelo estado da automação (ver tratarPaginaCriancasSemProtecao).
+        detecta: () => false,
+        usaAtuacao: false,
+        nomeArquivo: 'criancas_sem_dados_protegidos_projudi',
+        rotulos: { coletar: 'Extrair Dados Protegidos', coletarMais: 'Extrair mais (Dados Protegidos)', baixar: '⬇ Baixar Dados Protegidos' },
+        cabecalhos: ['Processo', 'Nome', 'Data de Nascimento', 'Data da Infração', 'Idade no fato', 'Classe Processual', 'Assunto Principal', 'Distribuição', 'Situação', 'Detalhe'],
+        larguras: [{ wch: 26 }, { wch: 40 }, { wch: 12 }, { wch: 12 }, { wch: 8 }, { wch: 40 }, { wch: 30 }, { wch: 12 }, { wch: 18 }, { wch: 40 }],
+        linha: (d) => [d.processo, d.nome, d.nascimento, d.dataInfracao, d.idadeFato, d.classe, d.assunto, d.distribuicao, situacaoCriancas(d), d.detalhe || ''],
+        pdfCustom: (dados) => gerarPDFCriancasSemProtecao(dados),
+        pdf: {
+            titulo: TITULO_CRIANCAS_SEM_PROTECAO,
+            dataCampo: 'distribuicao',
+            processoCampo: 'processo',
+            colunas: [
+                { header: 'Processo', width: 36, get: (d) => d.processo },
+                { header: 'Nome', width: 66, get: (d) => d.nome },
+                { header: 'Nascimento', width: 20, get: (d) => d.nascimento },
+                { header: 'Data da Infração', width: 22, get: (d) => d.dataInfracao },
+                { header: 'Situação', width: 24, get: (d) => situacaoCriancas(d) },
+            ],
+        },
     };
 
     // ── Reavaliação da Prisão Provisória a cada 90 dias, Art 316 CPP (Mesa do Escrivão
@@ -7820,9 +7879,10 @@
     // Pedido do usuário: esta consulta é sempre a ÚLTIMA etapa da automação (é a mais
     // demorada), independente da ordem em que os itens aparecem no painel.
     // MPU Suspensa sem FONAR é a mesma consulta processo a processo — vai junto, logo
-    // depois da de MPU ativa.
+    // depois da de MPU ativa. Crianças sem Dados Protegidos (também uma consulta por
+    // cadastro) fecha a fila, depois das duas.
     function moverFormularioRiscoParaFimDaFila(fila) {
-        const lentos = ['formulariorisco', 'fonarsuspensas'].filter(k => fila.includes(k));
+        const lentos = ['formulariorisco', 'fonarsuspensas', 'crimescriancas'].filter(k => fila.includes(k));
         if (!lentos.length) return fila;
         return [...fila.filter(k => !lentos.includes(k)), ...lentos];
     }
@@ -7893,6 +7953,348 @@
             // em Averiguação de Paternidade) — 0 MPUs suspensas.
             logPainelAviso(`${tag} a pesquisa voltou à tela de busca (sem resultados) — 0 MPUs suspensas`);
             concluirFormularioRisco(undefined, CFG_FONAR_SUSPENSAS);
+        }
+    }
+
+    // ── Crianças e Adolescentes sem Dados Protegidos (ver CFG_CRIANCAS_SEM_PROTECAO) ────
+    const TAG_CRIANCAS = '[Projudi Dados Protegidos]';
+    // Método de verificação (pedido do usuário: as duas formas ficam guardadas para
+    // comparar; o menu usa uma de cada vez).
+    //   1 — Área da Parte (link da coluna Nome): linha "Dados Protegidos: Sim/Não" da aba
+    //       "Informações Adicionais" (ver consultarDadosProtegidos).
+    //   2 — Processo (link da coluna Processo): processo ARQUIVADO fica fora do relatório;
+    //       senão, o nome na aba "Partes e Outros" com "(Protegida)" = protegido (ver
+    //       consultarPartesProcesso). EM TESTE no lugar da 1.
+    const METODO_CRIANCAS = 2;
+    const RE_LABEL_DADOS_PROTEGIDOS = /^\s*dados\s+protegidos\s*:?\s*$/i;
+
+    // Tela "Crimes Contra Crianças e Adolescentes" — a mesma da busca e do resultado.
+    function formularioCrimesCriancas() {
+        const form = document.getElementById('relatorioCrimesContraCriancasAdolescentesForm');
+        return form && /relatorioCrimesContraCriancasAdolescentes\.do/i.test(form.getAttribute('action') || '') ? form : null;
+    }
+
+    // Uma linha da lista → registro base (a situação vem da consulta). Colunas pelo
+    // cabeçalho (posições da amostra como reserva — ver tabelaListaFormularioRisco).
+    function linhasListaCriancas() {
+        const form = formularioCrimesCriancas();
+        const tabelas = form ? [...form.querySelectorAll('table.resultTable')] : [];
+        const tabela = tabelas.find(t => /nascimento/i.test((t.querySelector('thead') || {}).textContent || ''));
+        if (!tabela) return [];
+        const ths = [...tabela.querySelectorAll(':scope > thead > tr:first-child > th')];
+        const idx = (re, padrao) => { const k = ths.findIndex(th => re.test((th.textContent || '').replace(/\s+/g, ' ').trim())); return k >= 0 ? k : padrao; };
+        const col = {
+            processo: idx(/^processo/i, 0), classe: idx(/classe/i, 1), distribuicao: idx(/distribui/i, 2),
+            nome: idx(/^nome/i, 3), nascimento: idx(/nascimento/i, 4), infracao: idx(/infra/i, 5), idade: idx(/idade/i, 6),
+        };
+        const reNumero = /\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/;
+        const texto = (td) => (td ? td.textContent || '' : '').replace(/\s+/g, ' ').trim();
+        return [...tabela.querySelectorAll(':scope > tbody > tr')].map(tr => {
+            const tds = [...tr.querySelectorAll(':scope > td')];
+            if (tds.length < 4) return null;
+            const processo = (texto(tds[col.processo]).match(reNumero) || [''])[0];
+            if (!processo) return null;
+            const celNome = tds[col.nome];
+            const link = celNome && celNome.querySelector('a[href*="parteProcesso.do"]');
+            const linkProcesso = tds[col.processo].querySelector('a[href*="processo.do"]');
+            // id interno do processo: vem no id do ícone "copiar número"
+            // (calloutClipboardHelp<id>_<aleatório>) — usado pelo método 2.
+            const clip = tr.querySelector('[id^="calloutClipboardHelp"]');
+            const idProcesso = ((clip && clip.id.match(/^calloutClipboardHelp(\d+)_/)) || [])[1] || '';
+            const [classe, assunto] = tds[col.classe] ? textoComQuebras(tds[col.classe]) : [];
+            const nome = texto(celNome);
+            return {
+                chave: processo + '|' + nome,
+                processo,
+                nome,
+                urlConsulta: link ? link.href : '',
+                urlProcesso: linkProcesso ? linkProcesso.href : '',
+                idProcesso,
+                classe: classe || '',
+                assunto: (assunto || '').replace(/^\(\s*/, '').replace(/\s*\)$/, ''),
+                distribuicao: (texto(tds[col.distribuicao]).match(/\d{2}\/\d{2}\/\d{4}/) || [''])[0],
+                nascimento: (texto(tds[col.nascimento]).match(/\d{2}\/\d{2}\/\d{4}/) || [''])[0],
+                dataInfracao: (texto(tds[col.infracao]).match(/\d{2}\/\d{2}\/\d{4}/) || [''])[0],
+                idadeFato: texto(tds[col.idade]),
+                prioritario: emPrioritario(tds[col.processo].querySelector('em')),
+            };
+        }).filter(Boolean);
+    }
+
+    // Linha "Dados Protegidos" da aba "Informações Adicionais" num documento (HTML da
+    // consulta em segundo plano): 'sim', 'nao' ou null (linha não encontrada).
+    function situacaoDadosProtegidosNoDoc(doc) {
+        for (const label of doc.querySelectorAll('label')) {
+            if (!RE_LABEL_DADOS_PROTEGIDOS.test(label.textContent || '')) continue;
+            const tr = label.closest('tr');
+            const cels = tr ? [...tr.querySelectorAll(':scope > td')] : [];
+            const texto = cels.slice(1).map(td => td.textContent || '').join(' ').replace(/\s+/g, ' ').trim();
+            if (/^sim\b/i.test(texto)) return { situacao: 'sim', texto };
+            if (/^n[ãa]o\b/i.test(texto)) return { situacao: 'nao', texto };
+            return { situacao: 'indeterminado', texto: `linha "Dados Protegidos" com conteúdo inesperado ("${texto.slice(0, 60)}")` };
+        }
+        return null;
+    }
+
+    // Mesma consulta leve do FONAR (ver consultarFormularioRisco: só fetch, nunca
+    // quadro/iframe oculto — foi o que travou a aba do Projudi lá).
+    async function consultarDadosProtegidos(reg) {
+        const p = CFG_CRIANCAS_SEM_PROTECAO.prefixo;
+        if (!reg.urlConsulta) return { situacao: 'indeterminado', texto: 'link do nome não encontrado na lista' };
+        let html;
+        try {
+            html = await baixarHtmlProjudi(reg.urlConsulta);
+        } catch (e) {
+            return { situacao: 'indeterminado', texto: `falha na consulta em segundo plano (${e.message})` };
+        }
+        const r = situacaoDadosProtegidosNoDoc(new DOMParser().parseFromString(html, 'text/html'));
+        if (r) { store.setItem(p + 'fetch_ok', '1'); return r; }
+        if (!store.getItem(p + 'diagnostico_logado')) {
+            store.setItem(p + 'diagnostico_logado', '1');
+            const trechos = [];
+            const re = /protegid|adicionais/gi;
+            let m;
+            while ((m = re.exec(html)) && trechos.length < 6) trechos.push(html.slice(Math.max(0, m.index - 250), m.index + 250).replace(/\s+/g, ' '));
+            logPainelAviso(`${TAG_CRIANCAS} DIAGNÓSTICO — ${reg.processo} / ${reg.nome}: a linha "Dados Protegidos" não veio no HTML (${html.length} caracteres). Trechos perto de "Protegidos"/"Adicionais":`, trechos);
+        }
+        return { situacao: 'indeterminado', texto: 'a linha "Dados Protegidos" não veio na consulta em segundo plano' };
+    }
+
+    // ── Método 2 (ver METODO_CRIANCAS) ──
+    const normalizarNomeParte = (t) => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+
+    // Página de processo (HTML da consulta em segundo plano): 'arquivado'; senão o nome da
+    // listagem na aba "Partes e Outros": 'sim' (com "(Protegida)"), 'nao' (sem) ou
+    // 'indeterminado' com paginaOk (aba carregou mas o nome não está lá). null = a página
+    // não é de processo ou a aba não veio no HTML.
+    function situacaoPartesProcessoNoDoc(doc, nome) {
+        const h3 = doc.getElementById('barraTituloStatusProcessual');
+        const ehProcesso = !!(h3 || doc.getElementById('informacoesProcessuais'));
+        if (!ehProcesso) return null;
+        // "Status: ARQUIVADO" (linha só existe em processo com status especial) ou o
+        // mesmo status no título ("Processo N - ARQUIVADO").
+        for (const label of doc.querySelectorAll('#informacoesProcessuais label')) {
+            if (!/^\s*status\s*:?\s*$/i.test(label.textContent || '')) continue;
+            const tr = label.closest('tr');
+            if (tr && /\barquivado\b/i.test(tr.textContent || '')) return { situacao: 'arquivado', texto: 'Status: ARQUIVADO' };
+        }
+        if (h3 && [...h3.querySelectorAll(':scope > em')].some(em => /^\s*arquivado\s*$/i.test(em.textContent || ''))) {
+            return { situacao: 'arquivado', texto: 'Status: ARQUIVADO' };
+        }
+        const partes = [...doc.querySelectorAll('a[href*="parteProcesso.do"]')];
+        if (!partes.length) return null;
+        const alvo = normalizarNomeParte(nome);
+        const achada = partes.find(a => normalizarNomeParte(a.textContent) === alvo);
+        if (!achada) return { situacao: 'indeterminado', paginaOk: true, texto: 'nome não encontrado na aba Partes e Outros' };
+        return /\(\s*protegid[ao]s?\s*\)/i.test(achada.textContent || '')
+            ? { situacao: 'sim', texto: '(Protegida)' } : { situacao: 'nao', texto: '' };
+    }
+
+    // Processo aberto já na aba "Partes e Outros" (selectedIcon=tabPartes — mesmo recurso
+    // que o FONAR usa com tabDadosAdicionais), só por fetch. Duas URLs candidatas (link
+    // da coluna Processo e visualizacaoProcesso.do pelo id); a que funcionar fica
+    // memorizada para as próximas consultas da rodada.
+    async function consultarPartesProcesso(reg) {
+        const p = CFG_CRIANCAS_SEM_PROTECAO.prefixo;
+        const comAba = (u) => u + (u.includes('?') ? '&' : '?') + 'selectedIcon=tabPartes';
+        const candidatas = [
+            reg.urlProcesso ? comAba(reg.urlProcesso) : '',
+            reg.idProcesso ? `${location.origin}/projudi/visualizacaoProcesso.do?actionType=visualizar&id=${reg.idProcesso}&selectedIcon=tabPartes` : '',
+        ];
+        const preferida = parseInt(store.getItem(p + 'url_ok') || '0', 10);
+        const ordem = [preferida, 1 - preferida].filter(i => candidatas[i]);
+        if (!ordem.length) return { situacao: 'indeterminado', texto: 'link do processo não encontrado na lista' };
+        let ultimoHtml = '', ultimoErro = '';
+        for (const i of ordem) {
+            let html;
+            try { html = await baixarHtmlProjudi(candidatas[i]); } catch (e) { ultimoErro = e.message; continue; }
+            const r = situacaoPartesProcessoNoDoc(new DOMParser().parseFromString(html, 'text/html'), reg.nome);
+            if (r) {
+                store.setItem(p + 'fetch_ok', '1');
+                store.setItem(p + 'url_ok', String(i));
+                return r;
+            }
+            ultimoHtml = html;
+        }
+        if (ultimoHtml && !store.getItem(p + 'diagnostico_logado')) {
+            store.setItem(p + 'diagnostico_logado', '1');
+            const trechos = [];
+            const re = /partes\s+e\s+outros|tabprefix|status/gi;
+            let m;
+            while ((m = re.exec(ultimoHtml)) && trechos.length < 6) trechos.push(ultimoHtml.slice(Math.max(0, m.index - 250), m.index + 250).replace(/\s+/g, ' '));
+            logPainelAviso(`${TAG_CRIANCAS} DIAGNÓSTICO — ${reg.processo}: a aba "Partes e Outros" não veio no HTML (${ultimoHtml.length} caracteres, urls=${candidatas.filter(Boolean).join(' | ')}). Trechos:`, trechos);
+        }
+        return { situacao: 'indeterminado', texto: ultimoHtml ? 'a aba "Partes e Outros" não veio na consulta em segundo plano' : `falha na consulta em segundo plano (${ultimoErro})` };
+    }
+
+    // Começo de uma rodada nesta atuação (mesmo esquema de prepararRodadaFormularioRisco).
+    function prepararRodadaCriancas(atuacao) {
+        const cfg = CFG_CRIANCAS_SEM_PROTECAO;
+        const p = cfg.prefixo;
+        ['verificados', 'fetch_ok', 'diagnostico_logado', 'falhas_seguidas', 'url_ok'].forEach(k => store.removeItem(p + k));
+        const chave = atuacao || '(sem atuação)';
+        const lista = (desembrulharArray(store.getItem(p + 'pagina_0')) || []).filter(d => (d.atuacao || '(sem atuação)') !== chave);
+        gravarPendenciasFormularioRisco(lista, cfg);
+        const resumo = desembrulharObjeto(store.getItem(p + 'resumo')) || {};
+        delete resumo[chave];
+        store.setItem(p + 'resumo', JSON.stringify(resumo));
+    }
+
+    function registrarResultadoCriancas(reg, r, atuacao) {
+        const cfg = CFG_CRIANCAS_SEM_PROTECAO;
+        const p = cfg.prefixo;
+        const chave = atuacao || '(sem atuação)';
+        const resumo = desembrulharObjeto(store.getItem(p + 'resumo')) || {};
+        const c = resumo[chave] || (resumo[chave] = { consultados: 0, protegidos: 0, semProtecao: 0, naoVerificados: 0, arquivados: 0 });
+        // Método 2: processo arquivado fica fora do relatório (só o contador informativo).
+        if (r.situacao === 'arquivado') c.arquivados = (c.arquivados || 0) + 1;
+        else {
+            c.consultados++;
+            if (r.situacao === 'sim') c.protegidos++;
+            else if (r.situacao === 'nao') c.semProtecao++;
+            else c.naoVerificados++;
+        }
+        store.setItem(p + 'resumo', JSON.stringify(resumo));
+        if (r.situacao === 'nao' || r.situacao === 'indeterminado') {
+            const lista = desembrulharArray(store.getItem(p + 'pagina_0')) || [];
+            lista.push({
+                processo: reg.processo,
+                nome: reg.nome,
+                nascimento: reg.nascimento,
+                dataInfracao: reg.dataInfracao,
+                idadeFato: reg.idadeFato,
+                classe: reg.classe,
+                assunto: reg.assunto,
+                distribuicao: reg.distribuicao,
+                prioritario: reg.prioritario,
+                situacao: r.situacao === 'nao' ? 'Sem proteção' : 'Não localizado',
+                detalhe: r.situacao === 'nao' ? '' : r.texto,
+                atuacao: atuacao || '',
+                competencia: competenciaDe(atuacao),
+            });
+            gravarPendenciasFormularioRisco(lista, cfg);
+        }
+        const verificados = desembrulharArray(store.getItem(p + 'verificados')) || [];
+        verificados.push(reg.chave);
+        store.setItem(p + 'verificados', JSON.stringify(verificados));
+    }
+
+    function totaisCriancas(atuacoes) {
+        const resumo = desembrulharObjeto(store.getItem(CFG_CRIANCAS_SEM_PROTECAO.prefixo + 'resumo')) || {};
+        const t = { consultados: 0, protegidos: 0, semProtecao: 0, naoVerificados: 0, arquivados: 0 };
+        Object.entries(resumo).forEach(([atuacao, c]) => {
+            if (atuacoes && !atuacoes.has(atuacao)) return;
+            Object.keys(t).forEach(k => { t[k] += (c && c[k]) || 0; });
+        });
+        return t;
+    }
+
+    function concluirCriancas(motivoErro) {
+        const cfg = CFG_CRIANCAS_SEM_PROTECAO;
+        const p = cfg.prefixo;
+        if (motivoErro) {
+            logPainelErro(`${TAG_CRIANCAS} ${motivoErro}`);
+            store.setItem(p + 'erro', '1');
+        }
+        if (store.getItem(p + 'num_paginas') == null) gravarPendenciasFormularioRisco([], cfg);
+        ['verificados', 'falhas_seguidas', 'ts'].forEach(k => store.removeItem(p + k));
+        store.setItem(p + 'coletado', '1');
+        const c = (desembrulharObjeto(store.getItem(p + 'resumo')) || {})[lerAtuacao() || '(sem atuação)'];
+        if (c) logPainel(`${TAG_CRIANCAS} concluído (método ${METODO_CRIANCAS}) — ${c.consultados} cadastro(s) consultado(s), ${c.semProtecao} sem proteção, ${c.naoVerificados} não verificado(s), ${c.arquivados || 0} em processo arquivado (desconsiderados)`);
+        avancarAutomacao(cfg);
+    }
+
+    let verificacaoCriancasEmAndamento = false;
+
+    // Consulta, um a um, os cadastros da página atual ainda não verificados nesta rodada,
+    // depois vira a página ou conclui (mesmo esquema de verificarPaginaFormularioRisco).
+    async function verificarPaginaCriancas() {
+        if (verificacaoCriancasEmAndamento) return;
+        verificacaoCriancasEmAndamento = true;
+        try {
+            const p = CFG_CRIANCAS_SEM_PROTECAO.prefixo;
+            const linhas = linhasListaCriancas();
+            const atuacao = lerAtuacao();
+            const verificados = new Set(desembrulharArray(store.getItem(p + 'verificados')) || []);
+            const total = totalRegistrosPagina();
+            const pagina = numeroPaginaAtual();
+            const totPag = total ? Math.ceil(total / Math.max(linhas.length, 20)) : '?';
+            logPainel(`${TAG_CRIANCAS} página ${pagina}: ${linhas.length} cadastro(s) lido(s)${total != null ? ` (total da busca: ${total})` : ''}`);
+            if (!linhas.length && (total || 0) > 0) {
+                const tab = document.querySelector('table.resultTable');
+                const tr1 = tab && tab.querySelector('tbody > tr');
+                logPainelAviso(`${TAG_CRIANCAS} DIAGNÓSTICO DA LISTA — 1ª linha: ${tr1 ? tr1.outerHTML.replace(/\s+/g, ' ').slice(0, 2000) : '(sem linhas)'}`);
+                concluirCriancas('nenhum cadastro pôde ser lido da lista — relatório interrompido. Envie o log (linha "DIAGNÓSTICO DA LISTA") para ajuste.');
+                return;
+            }
+            for (let i = 0; i < linhas.length; i++) {
+                const reg = linhas[i];
+                if (verificados.has(reg.chave)) continue;
+                if (automacaoPausada()) {
+                    aguardarFimDaPausa(() => verificarPaginaCriancas(), 'verificação de Dados Protegidos');
+                    return;
+                }
+                if (store.getItem(AUTO_ESTADO) !== 'coletando_crimescriancas') return; // "Pular"/"Limpar" no meio
+                store.setItem(p + 'ts', String(Date.now()));
+                atualizarStatus(`${TITULO_CRIANCAS_SEM_PROTECAO}: página ${pagina} de ${totPag} — cadastro ${i + 1} de ${linhas.length} (${reg.processo})${total ? ` — ${total} cadastro(s) no relatório` : ''}`);
+                const r = METODO_CRIANCAS === 2 ? await consultarPartesProcesso(reg) : await consultarDadosProtegidos(reg);
+                registrarResultadoCriancas(reg, r, atuacao);
+                verificados.add(reg.chave);
+                // paginaOk: a consulta funcionou, só o nome não estava na aba — não é
+                // falha de consulta (não conta para a parada por falhas seguidas).
+                if (r.situacao === 'indeterminado' && r.paginaOk) {
+                    store.removeItem(p + 'falhas_seguidas');
+                    logPainelAviso(`${TAG_CRIANCAS} ${reg.processo} / ${reg.nome}: não verificado — ${r.texto}`);
+                } else if (r.situacao === 'indeterminado') {
+                    const seguidas = parseInt(store.getItem(p + 'falhas_seguidas') || '0', 10) + 1;
+                    store.setItem(p + 'falhas_seguidas', String(seguidas));
+                    logPainelAviso(`${TAG_CRIANCAS} ${reg.processo} / ${reg.nome}: não verificado — ${r.texto}`);
+                    if (seguidas >= 3 && !store.getItem(p + 'fetch_ok')) {
+                        concluirCriancas(`as 3 primeiras consultas não trouxeram ${METODO_CRIANCAS === 2 ? 'a aba "Partes e Outros"' : 'a linha "Dados Protegidos"'} — relatório interrompido para não sobrecarregar o Projudi. Envie o log detalhado (linha "DIAGNÓSTICO") para ajuste.`);
+                        return;
+                    }
+                    if (seguidas >= LIMITE_FALHAS_SEGUIDAS_FORMULARIO_RISCO) {
+                        concluirCriancas(`${seguidas} cadastros seguidos sem conseguir consultar (sessão expirada ou tela diferente?) — relatório interrompido; o que já foi consultado foi mantido.`);
+                        return;
+                    }
+                } else {
+                    store.removeItem(p + 'falhas_seguidas');
+                }
+                await new Promise(ok => setTimeout(ok, 300));
+            }
+            store.setItem(p + 'ts', String(Date.now()));
+            if (temProximaPagina()) {
+                logPainel(`${TAG_CRIANCAS} página ${pagina} concluída — indo para a próxima`);
+                document.querySelector('a.arrowNextOn').click();
+                return;
+            }
+            concluirCriancas();
+        } finally {
+            verificacaoCriancasEmAndamento = false;
+        }
+    }
+
+    // Uma vez por carregamento de página (ver pesquisaFonarSuspensasDisparada).
+    let pesquisaCriancasDisparada = false;
+
+    // Chamado no início de injetarBotoes enquanto a automação estiver neste relatório.
+    // 'preenchendo_': tela de busca → Pesquisar sem filtro (o estado só vira
+    // 'coletando_' no clique, então qualquer carregamento em 'coletando_' já é resultado).
+    function tratarPaginaCriancasSemProtecao() {
+        const estado = store.getItem(AUTO_ESTADO);
+        const form = formularioCrimesCriancas();
+        if (!form) return; // ainda carregando
+        if (estado === 'preenchendo_crimescriancas') {
+            if (pesquisaCriancasDisparada) return;
+            pesquisaCriancasDisparada = true;
+            logPainel(`▶ ${TAG_CRIANCAS} automação: Crimes contra crianças e adolescentes — clicando em Pesquisar`);
+            prepararRodadaCriancas(lerAtuacao());
+            store.setItem(AUTO_ESTADO, 'coletando_crimescriancas');
+            const btn = form.querySelector('#pesquisar') || form.querySelector('input[type="submit"]');
+            setTimeout(() => { if (btn && !btn.disabled) btn.click(); else form.submit(); }, 1000);
+        } else if (estado === 'coletando_crimescriancas' && !pesquisaCriancasDisparada) {
+            verificarPaginaCriancas();
         }
     }
 
@@ -9246,7 +9648,10 @@
         return t + '…';
     }
 
-    function desenharCard(doc, x, y, w, h, titulo, valor, subs, central, acento, corValor) {
+    // semCaixaAlta: título como escrito, sem forçar maiúsculas (cards estreitos — ganha
+    // espaço; pedido do usuário em Crianças sem Dados Protegidos).
+    function desenharCard(doc, x, y, w, h, titulo, valor, subs, central, acento, corValor, semCaixaAlta) {
+        const tituloCard = semCaixaAlta ? String(titulo) : String(titulo).toUpperCase();
         acento = acento || COR.azul;
         corValor = corValor || COR.tinta;
         doc.setDrawColor(...COR.grade); doc.setFillColor(...COR.cartao); doc.setLineWidth(0.2);
@@ -9270,7 +9675,7 @@
             // reais dos relatórios) é que a 3ª ganha reticências.
             const TITULO_MAX_LINHAS = 3;
             const ALTURA_LINHA_TITULO = 3.2;
-            const todasLinhasTitulo = doc.splitTextToSize(String(titulo).toUpperCase(), w - 8);
+            const todasLinhasTitulo = doc.splitTextToSize(tituloCard, w - 8);
             const linhasTitulo = todasLinhasTitulo.slice(0, TITULO_MAX_LINHAS);
             const ultima = linhasTitulo.length - 1;
             linhasTitulo[ultima] = todasLinhasTitulo.length > TITULO_MAX_LINHAS
@@ -9309,7 +9714,7 @@
 
         const px = x + 5;
         doc.setFont('PublicSans', 'bold'); doc.setFontSize(7.5); doc.setTextColor(...COR.muted);
-        doc.text(String(titulo).toUpperCase(), px, y + 6.5);
+        doc.text(tituloCard, px, y + 6.5);
         const grande = valor.length <= 13;
         doc.setFont('PublicSans', 'bold'); doc.setFontSize(grande ? 20 : 14); doc.setTextColor(...corValor);
         doc.text(textoTruncadoParaLargura(doc, valor, w - 8), px, y + (grande ? 16.5 : 15));
@@ -11343,6 +11748,15 @@
                 montarTabela: (doc, dados, comIndice) => montarTabelaGenerico(doc, dados, CFG_FONAR_SUSPENSAS, comIndice),
             };
         }
+        if (cfg === CFG_CRIANCAS_SEM_PROTECAO) {
+            return {
+                rotulo: TITULO_CRIANCAS_SEM_PROTECAO,
+                // Pedido do usuário: 1 folha só — a lista (o máximo que cabe) fica dentro
+                // do resumo, sem passo de tabela separado (ver secaoTemTabela).
+                montarResumo: (doc, dados, primeira, comIndice, rotuloBloco) => montarResumoCriancasSemProtecao(doc, dados, primeira, comIndice, rotuloBloco),
+                montarTabela: null,
+            };
+        }
         if (cfg === CFG_REAVALIACAO_PRISAO_PROVISORIA) {
             return {
                 rotulo: TITULO_REAVALIACAO_PRISAO_PROVISORIA,
@@ -11912,6 +12326,8 @@
         if (s.cfgOriginal === CFG_ARQUIVADOS_SALDO) return false;
         // ANPPs Arquivados com Medidas Ativas: tabela dos 15 primeiros dentro do resumo.
         if (s.cfgOriginal === CFG_ANPP_ARQUIVADOS) return false;
+        // Crianças sem Dados Protegidos: lista dentro do resumo, 1 folha (pedido do usuário).
+        if (s.cfgOriginal === CFG_CRIANCAS_SEM_PROTECAO) return false;
         // Assunto "Prisão em Flagrante": relatório em 1 folha (pedido do usuário).
         if (s.cfgOriginal === CFG_PRISAO_FLAGRANTE) return false;
         // Suspensos (indeterminado), Suspensos com Prazo e Em Instância Recursal também
@@ -12182,6 +12598,7 @@
         const secaoPrisaoFlagrante = secoes.find(s => s.cfgOriginal === CFG_PRISAO_FLAGRANTE);
         const secaoFormularioRisco = secoes.find(s => s.cfgOriginal === CFG_FORMULARIO_RISCO);
         const secaoFonarSuspensas = secoes.find(s => s.cfgOriginal === CFG_FONAR_SUSPENSAS);
+        const secaoCriancasSemProtecao = secoes.find(s => s.cfgOriginal === CFG_CRIANCAS_SEM_PROTECAO);
         const secaoAcolhidos = secoes.find(s => s.cfgOriginal === CFG_ACOLHIDOS);
         const secaoInternados = secoes.find(s => s.cfgOriginal === CFG_INTERNADOS);
         const secaoPrisoesAlimentos = secoes.find(s => s.cfgOriginal === CFG_PRISOES_ALIMENTOS);
@@ -12877,6 +13294,21 @@
                 indicador: `${sem} processo(s)`,
                 detalhamento: prejudicado ? `${prejudicado} · ${detalhe}` : detalhe,
                 situacaoLabel: prejudicado ? 'Não Encontrado' : '', corTexto: prejudicado ? COR.ambar : '', semSituacao: !prejudicado, cfgOriginal: CFG_FONAR_SUSPENSAS,
+            });
+        }
+        // Crianças e Adolescentes sem Dados Protegidos — depois das de FONAR (mesma ordem
+        // de REPORTS_AUTOMACAO). Indicador: cadastros sem proteção.
+        if (secaoCriancasSemProtecao) {
+            const t = totaisCriancas(overrideUnidadesPDF);
+            const sem = secaoCriancasSemProtecao.dados.filter(d => d.situacao === 'Sem proteção').length;
+            const naoVerif = secaoCriancasSemProtecao.dados.length - sem;
+            const prejudicado = prejudicadoInfo(CFG_CRIANCAS_SEM_PROTECAO);
+            const detalhe = `${t.consultados + t.arquivados} cadastro(s) consultado(s)` + (naoVerif ? ` · ${naoVerif} não verificado(s)` : '') + (t.arquivados ? ` · ${t.arquivados} arquivado(s) desconsiderado(s)` : '');
+            itensOutros.push({
+                nome: TITULO_CRIANCAS_SEM_PROTECAO,
+                indicador: `${sem} cadastro(s)`,
+                detalhamento: prejudicado ? `${prejudicado} · ${detalhe}` : detalhe,
+                situacaoLabel: prejudicado ? 'Não Encontrado' : '', corTexto: prejudicado ? COR.ambar : '', semSituacao: !prejudicado, cfgOriginal: CFG_CRIANCAS_SEM_PROTECAO,
             });
         }
         empilharSubgrupo('Outros', itensOutros);
@@ -15321,6 +15753,117 @@
         }
 
         desenharRodape(doc, cfg.fonar.titulo, `${hoje} ${hora}`, pw, ph, m, comIndice);
+    }
+
+    // ── PDF de Crianças e Adolescentes sem Dados Protegidos ────────────────────────────
+    // Pedido do usuário: 1 folha só — card do total sem proteção, lista com o máximo de
+    // cadastros que cabe ("N de M") e a observação. Mesmo layout de
+    // montarResumoFormularioRisco; a lista completa fica na planilha Excel.
+    function gerarPDFCriancasSemProtecao(dados) {
+        const doc = novoDocPDF();
+        montarResumoCriancasSemProtecao(doc, dados, true, false);
+        doc.outline.add(null, 'Resumo', { pageNumber: 1 });
+        baixarBlob(doc.output('blob'), `${CFG_CRIANCAS_SEM_PROTECAO.nomeArquivo}_${dataArquivo()}.pdf`);
+    }
+
+    function montarResumoCriancasSemProtecao(doc, dados, ehPrimeiraSecao, comIndice, rotuloBloco) {
+        if (!ehPrimeiraSecao) doc.addPage();
+        const cfg = CFG_CRIANCAS_SEM_PROTECAO;
+        const titulo = TITULO_CRIANCAS_SEM_PROTECAO;
+        // Sem proteção primeiro (é o que a lista precisa mostrar), não verificados depois.
+        const r = [...(dados || [])].sort((a, b) => (a.situacao === 'Sem proteção' ? 0 : 1) - (b.situacao === 'Sem proteção' ? 0 : 1));
+        const agora = new Date();
+        const pw = doc.internal.pageSize.getWidth();
+        const ph = doc.internal.pageSize.getHeight();
+        const m = 12;
+        const uw = pw - 2 * m;
+        const hoje = agora.toLocaleDateString('pt-BR');
+        const hora = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const t = totaisCriancas(overrideUnidadesPDF);
+
+        doc.setFillColor(...COR.azul); doc.rect(0, 0, pw, 3, 'F'); doc.setFont('PublicSans', 'bold'); doc.setFontSize(16); doc.setTextColor(...COR.tinta);
+        doc.text(titulo, m, m + 2);
+        const rotuloInfo = desenharRotuloBloco(doc, m, m + 8, rotuloBloco);
+        doc.setFont('PublicSans', 'normal'); doc.setFontSize(9); doc.setTextColor(...COR.tintaSec);
+        const criterio = METODO_CRIANCAS === 2 ? 'marcação "(Protegida)" na aba Partes e Outros  •  processos arquivados desconsiderados' : 'linha "Dados Protegidos" da Área da Parte';
+        const subtitulo = `Extraído em ${hoje} às ${hora}  •  Relatório "Crimes contra crianças e adolescentes"  •  ${criterio}`;
+        for (let tam = 9; tam > 6 && doc.getTextWidth(subtitulo) > uw; tam -= 0.25) doc.setFontSize(tam - 0.25);
+        doc.text(subtitulo, m, rotuloInfo.y);
+        const yLinha = rotuloInfo.y + 3.5;
+        doc.setDrawColor(...COR.azul); doc.setLineWidth(0.5); doc.line(m, yLinha, pw - m, yLinha);
+
+        const gap = 6;
+        const kY = yLinha + 7;
+        // Layout (pedido do usuário): card largo com o total de cadastros consultados e,
+        // abaixo, os 4 cards que o compõem — protegidos, sem proteção, não localizados
+        // (nome da listagem não achado na aba Partes e Outros) e em processo ARQUIVADO
+        // (opção 2 — fora do relatório). O total é a SOMA dos 4 (inclui os arquivados);
+        // todos vêm do mesmo resumo da coleta, para a soma sempre bater. Títulos sem
+        // caixa alta (pedido do usuário: cabem melhor nos cards estreitos).
+        const totalCadastros = t.protegidos + t.semProtecao + t.naoVerificados + t.arquivados;
+        const kHTotal = 22;
+        desenharCard(doc, m, kY, uw, kHTotal, 'Cadastros consultados', String(totalCadastros), [], true, COR.azul, undefined, true);
+        const kY2 = kY + kHTotal + gap;
+        const kH = 32;
+        const kW = (uw - 3 * gap) / 4;
+        const xCard = (i) => m + i * (kW + gap);
+        desenharCard(doc, xCard(0), kY2, kW, kH, 'Cadastros com dados protegidos', String(t.protegidos), [], true, COR.aqua, undefined, true);
+        desenharCard(doc, xCard(1), kY2, kW, kH, 'Cadastros sem proteção de dados', String(t.semProtecao), [], true, COR.vermelho, t.semProtecao ? COR.vermelho : undefined, true);
+        desenharCard(doc, xCard(2), kY2, kW, kH, 'Cadastros não localizados', String(t.naoVerificados),
+            t.naoVerificados ? ['Possível inconsistência.', 'Conferir e regularizar,', 'se necessário.'] : [], true, COR.ambar, t.naoVerificados ? COR.ambar : undefined, true);
+        desenharCard(doc, xCard(3), kY2, kW, kH, 'Cadastros em processos arquivados', String(t.arquivados), ['Fora do relatório'], true, COR.muted, undefined, true);
+
+        // Lista: o MÁXIMO de cadastros que cabe nesta folha deixando espaço para a
+        // observação — altura das linhas medida num rascunho (ver montarResumoFormularioRisco).
+        let yObs = kY2 + kH + gap;
+        if (r.length > 0) {
+            const colunas = cfg.pdf.colunas;
+            const corpo = r.map(d => {
+                const o = {};
+                colunas.forEach((c, i) => { o['k' + i] = String(c.get(d) ?? ''); });
+                return o;
+            });
+            const startY = yObs + 8;
+            const opcoesTabela = (body, extra) => Object.assign({
+                columns: colunas.map((c, i) => ({ header: c.header, dataKey: 'k' + i })),
+                body,
+                startY,
+                margin: { left: m, right: m, top: m, bottom: 14 },
+                theme: 'grid',
+                styles: { font: 'PublicSans', fontSize: 7.5, cellPadding: 1.6, textColor: COR.tintaSec,
+                          lineColor: COR.grade, lineWidth: 0.1, overflow: 'linebreak', valign: 'middle' },
+                headStyles: { fillColor: COR.azul, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 },
+                alternateRowStyles: { fillColor: COR.cartao },
+                columnStyles: columnStylesEscalados(colunas, uw),
+            }, extra);
+            const alturaObs = medirAlturaCardObservacao(doc, uw, PARAGRAFOS_OBSERVACAO_CRIANCAS_SEM_PROTECAO);
+            const limiteTabela = ph - 14 - gap - alturaObs;
+            const fundoLinha = [];
+            try {
+                const rascunho = novoDocPDF();
+                rascunho.autoTable(opcoesTabela(corpo.slice(0, 80), {
+                    didDrawCell: (data) => {
+                        if (data.section !== 'body' || data.pageNumber !== 1) return;
+                        const fundo = data.cell.y + data.cell.height;
+                        fundoLinha[data.row.index] = Math.max(fundoLinha[data.row.index] || 0, fundo);
+                    },
+                }));
+            } catch (e) { /* sem rascunho: cai no mínimo de 5 abaixo */ }
+            let n = 0;
+            while (n < fundoLinha.length && fundoLinha[n] != null && fundoLinha[n] <= limiteTabela) n++;
+            if (!fundoLinha.length) n = Math.min(5, r.length);
+            n = Math.max(1, n);
+            tituloSecao(doc, m, yObs + 4, uw, `Lista dos cadastros sem proteção de dados (${n} de ${r.length})`);
+            doc.autoTable(opcoesTabela(corpo.slice(0, n), {
+                didDrawPage: () => desenharRodape(doc, titulo, `${hoje} ${hora}`, pw, ph, m, comIndice),
+            }));
+            yObs = doc.lastAutoTable.finalY + gap;
+            if (yObs + alturaObs <= ph - 14) {
+                desenharCardObservacao(doc, m, yObs, uw, alturaObs, 'Observação', PARAGRAFOS_OBSERVACAO_CRIANCAS_SEM_PROTECAO, COR.ambar);
+            }
+        }
+
+        desenharRodape(doc, titulo, `${hoje} ${hora}`, pw, ph, m, comIndice);
     }
 
     // ── PDF de Reavaliação da Prisão Provisória a cada 90 dias (Art 316, CPP) ─────────
@@ -18918,6 +19461,12 @@
             tratarPaginaFonarSuspensas();
             return;
         }
+        // Crianças sem Dados Protegidos — tela "Crimes contra crianças e adolescentes"
+        // (tem table.buttonBar; sem isto cairia no fallback genérico de detectarConfig).
+        if (estadoAutoNoInicio === 'preenchendo_crimescriancas' || estadoAutoNoInicio === 'coletando_crimescriancas') {
+            tratarPaginaCriancasSemProtecao();
+            return;
+        }
 
         // Página de Cumprimento de Medidas — mesmo tratamento de Outros Cumprimentos
         // acima (painel sem table.buttonBar, conteúdo carregado via AJAX). paginaCumprimen
@@ -21101,6 +21650,10 @@
         // Mesma consulta sobre as MPUs SUSPENSAS, pela Busca Avançada (ver
         // CFG_FONAR_SUSPENSAS); vai para o fim da fila junto com a de cima.
         { key: 'fonarsuspensas', cfg: CFG_FONAR_SUSPENSAS, navAlvo: 'fonarsuspensas', rotulo: TITULO_FONAR_SUSPENSAS, rotuloChecklist: 'MPU suspensa sem FONAR', curto: 'MPU suspensa sem FONAR', categoriaEspecifica: 'crime', precisaPreencher: true },
+        // Crianças/adolescentes (Relatórios > Crimes contra crianças e adolescentes) cujo
+        // cadastro de parte não tem "Dados Protegidos" — consulta cada cadastro; fecha a
+        // fila, depois das de FONAR (ver CFG_CRIANCAS_SEM_PROTECAO).
+        { key: 'crimescriancas', cfg: CFG_CRIANCAS_SEM_PROTECAO, navAlvo: 'crimescriancas', rotulo: TITULO_CRIANCAS_SEM_PROTECAO, rotuloChecklist: 'Crianças sem dados protegidos', curto: 'Crianças s/ proteção', categoriaEspecifica: 'crime', precisaPreencher: true },
         // ── Grupo "VIJ - Seção Cível" (pedido do usuário: seção própria no painel, abaixo
         // de Gabinete — ver GRUPOS_AUTOMACAO; substituiu a antiga "VIJ - Seção
         // Infracional"). Sem categoriaEspecifica: aparece em todas as abas; unidade sem
@@ -21589,6 +22142,9 @@
         // MPU Suspensa sem FONAR: Processos > Busca > Avançada (mesmo link de Averiguação
         // de Paternidade).
         else if (alvo === 'fonarsuspensas') link = acharLinkMenu(/processo\/buscaProcesso\.do/i, /^avan[çc]ada$/i);
+        // Relatórios/Estatísticas > "Crimes contra crianças e adolescentes" (o texto
+        // exclui os links de ordenação/calendário da própria tela, de mesma URL base).
+        else if (alvo === 'crimescriancas') link = acharLinkMenu(/relatorioCrimesContraCriancasAdolescentes\.do/i, /^crimes\s+contra\s+crian/i);
         // Assunto "Prisão em Flagrante": Processos > Busca > Avançada (mesmo link).
         else if (alvo === 'prisaoflagrante') link = acharLinkMenu(/processo\/buscaProcesso\.do/i, /^avan[çc]ada$/i);
         // "Reavaliação da Prisão Provisória" fica na mesma aba "Mesa do Escrivão
@@ -22064,6 +22620,7 @@
         if (rel.key === 'audienciasrealizadas') limparEstadoTransitorioAR();
         if (rel.key === 'formulariorisco') ['verificados', 'falhas_seguidas', 'tentativas_filtro'].forEach(k => store.removeItem(CFG_FORMULARIO_RISCO.prefixo + k));
         if (rel.key === 'fonarsuspensas') ['verificados', 'falhas_seguidas', 'tentativas_filtro'].forEach(k => store.removeItem(CFG_FONAR_SUSPENSAS.prefixo + k));
+        if (rel.key === 'crimescriancas') ['verificados', 'falhas_seguidas', 'url_ok'].forEach(k => store.removeItem(CFG_CRIANCAS_SEM_PROTECAO.prefixo + k));
 
         const fila = lerFilaAutomacao();
         const idx = fila.indexOf(rel.key);
