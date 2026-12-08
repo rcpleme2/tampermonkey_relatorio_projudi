@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.87
+// @version      26.88
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -3225,6 +3225,9 @@
         'A secretaria deverá providenciar a marcação de "Dados Protegidos" (aba "Informações Adicionais" da Área da Parte) no cadastro das crianças e adolescentes listados, vítimas de crimes, de modo a resguardar sua intimidade, imagem e condições pessoais, nos termos do art. 5º, III, da Lei nº 13.431/2017, do art. 100, parágrafo único, V, do Estatuto da Criança e do Adolescente (Lei nº 8.069/1990), do art. 201, § 6º, do Código de Processo Penal e do art. 14 da Lei Geral de Proteção de Dados Pessoais (Lei nº 13.709/2018), que impõe o tratamento de dados de crianças e adolescentes em seu melhor interesse.',
         'Recomenda-se, ainda, conferir a marcação no momento do cadastramento das vítimas em novos procedimentos (inquéritos, medidas protetivas e ações penais), evitando que seus dados pessoais fiquem expostos nas consultas processuais.',
     ];
+    // Coletas anteriores à v26.88 gravaram "Não verificado" — exibe com o nome atual
+    // (pedido do usuário: "Não localizado", igual ao card).
+    const situacaoCriancas = (d) => (d.situacao === 'Não verificado' ? 'Não localizado' : d.situacao);
     const CFG_CRIANCAS_SEM_PROTECAO = {
         prefixo: 'projudi_crimescriancas_',
         // Cada registro é um CADASTRO (criança × processo): a mesma criança em dois
@@ -3241,7 +3244,7 @@
         rotulos: { coletar: 'Extrair Dados Protegidos', coletarMais: 'Extrair mais (Dados Protegidos)', baixar: '⬇ Baixar Dados Protegidos' },
         cabecalhos: ['Processo', 'Nome', 'Data de Nascimento', 'Data da Infração', 'Idade no fato', 'Classe Processual', 'Assunto Principal', 'Distribuição', 'Situação', 'Detalhe'],
         larguras: [{ wch: 26 }, { wch: 40 }, { wch: 12 }, { wch: 12 }, { wch: 8 }, { wch: 40 }, { wch: 30 }, { wch: 12 }, { wch: 18 }, { wch: 40 }],
-        linha: (d) => [d.processo, d.nome, d.nascimento, d.dataInfracao, d.idadeFato, d.classe, d.assunto, d.distribuicao, d.situacao, d.detalhe || ''],
+        linha: (d) => [d.processo, d.nome, d.nascimento, d.dataInfracao, d.idadeFato, d.classe, d.assunto, d.distribuicao, situacaoCriancas(d), d.detalhe || ''],
         pdfCustom: (dados) => gerarPDFCriancasSemProtecao(dados),
         pdf: {
             titulo: TITULO_CRIANCAS_SEM_PROTECAO,
@@ -3252,7 +3255,7 @@
                 { header: 'Nome', width: 66, get: (d) => d.nome },
                 { header: 'Nascimento', width: 20, get: (d) => d.nascimento },
                 { header: 'Data da Infração', width: 22, get: (d) => d.dataInfracao },
-                { header: 'Situação', width: 24, get: (d) => d.situacao },
+                { header: 'Situação', width: 24, get: (d) => situacaoCriancas(d) },
             ],
         },
     };
@@ -8057,7 +8060,7 @@
                 assunto: reg.assunto,
                 distribuicao: reg.distribuicao,
                 prioritario: reg.prioritario,
-                situacao: r.situacao === 'nao' ? 'Sem proteção' : 'Não verificado',
+                situacao: r.situacao === 'nao' ? 'Sem proteção' : 'Não localizado',
                 detalhe: r.situacao === 'nao' ? '' : r.texto,
                 atuacao: atuacao || '',
                 competencia: competenciaDe(atuacao),
