@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.80
+// @version      26.81
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -3227,6 +3227,11 @@
     ];
     const CFG_CRIANCAS_SEM_PROTECAO = {
         prefixo: 'projudi_crimescriancas_',
+        // Cada registro é um CADASTRO (criança × processo): a mesma criança em dois
+        // processos, ou duas crianças no mesmo processo, são registros diferentes. Sem
+        // isto lerDadosDe deduplicava por 'processo' e o card "Sem proteção" perdia as
+        // crianças que dividem processo (relato do usuário: 82 no card x 90 reais).
+        chaveDuplicata: ['processo', 'nome'],
         // "Nenhum cadastro sem proteção" é informação válida — mostra mesmo vazio.
         mostrarSeVazio: true,
         // Fluxo dirigido pelo estado da automação (ver tratarPaginaCriancasSemProtecao).
