@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.88
+// @version      26.89
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -4181,6 +4181,56 @@
         },
     };
 
+    // ── Assunto "Prisão em Flagrante" (Cartório, categoria Crime — ver REPORTS_AUTOMACAO)
+    // Pedido do usuário: processos ATIVOS, SUSPENSOS OU SOBRESTADOS e EM INSTÂNCIA
+    // SUPERIOR cujo Assunto Principal é o genérico "7929 - Prisão em flagrante", para a
+    // secretaria trocar pelo assunto específico da prática delitiva. Mesma tela de
+    // Averiguação de Paternidade (Processos > Busca > Avançada), mas o filtro é o Assunto
+    // (lupa "Seleção de Assunto Principal" — janela "Pesquisa de Assuntos", ver
+    // preencherEPesquisarPrisaoFlagrante) e o Status Processual é 0, 2 e 3. Colunas do
+    // resultado idênticas às de Averiguação (.mhtml enviado pelo usuário); o resultado é
+    // reconhecido pelo filtro "Assunto : 7929 - ..." no "BUSCA POR".
+    const TITULO_PRISAO_FLAGRANTE = 'Assunto Principal "Prisão em Flagrante"';
+    const RE_ASSUNTO_PRISAO_FLAGRANTE = /pris[ãa]o\s+em\s+flagrante/i;
+    const PARAGRAFOS_OBSERVACAO_PRISAO_FLAGRANTE = [
+        'A secretaria deverá revisar os processos identificados e atualizar os assuntos processuais, eis que o assunto "Prisão em Flagrante" não deve ser utilizado quando há tipos específicos que melhor representem a prática delitiva.',
+    ];
+    function paginaResultadoPrisaoFlagrante() {
+        const form = document.getElementById('buscaProcessoForm');
+        if (!form || !/buscaProcesso\.do/i.test(form.action || '')) return false;
+        return /Assunto\s*:?\s*7929\s*-/i.test((form.textContent || '').replace(/\s+/g, ' '));
+    }
+    const CFG_PRISAO_FLAGRANTE = {
+        prefixo: 'projudi_prisaoflagrante_',
+        detecta: () => paginaResultadoPrisaoFlagrante(),
+        // "Zero processos com o assunto genérico" é informação útil (nada a corrigir).
+        mostrarSeVazio: true,
+        minTds: 6,
+        usaAtuacao: false,
+        nomeArquivo: 'assunto_prisao_flagrante_projudi',
+        rotulos: {
+            coletar: 'Extrair Prisão em Flagrante (assunto)',
+            coletarMais: 'Extrair mais (Prisão em Flagrante)',
+            baixar: '⬇ Baixar Prisão em Flagrante (assunto)',
+        },
+        cabecalhos: CFG_AVERIGUACAO_PATERNIDADE.cabecalhos,
+        larguras: CFG_AVERIGUACAO_PATERNIDADE.larguras,
+        extrai: CFG_AVERIGUACAO_PATERNIDADE.extrai,
+        linha: CFG_AVERIGUACAO_PATERNIDADE.linha,
+        pdfCustom: (dados) => gerarPDFPrisaoFlagrante(dados),
+        pdf: {
+            titulo: TITULO_PRISAO_FLAGRANTE,
+            dataCampo: 'distribuicao',
+            processoCampo: 'processo',
+            colunas: [
+                { header: 'Processo', width: 40, get: (d) => d.processo },
+                { header: 'Partes', width: 84, get: (d) => d.partes },
+                { header: 'Distribuição', width: 20, get: (d) => d.distribuicao },
+                { header: 'Classe Processual', width: 42, get: (d) => d.classe },
+            ],
+        },
+    };
+
     // ── Listas de Jurados (grupo "TRIBUNAL DO JÚRI" do painel — dominio: 'juri', ver
     // GRUPOS_AUTOMACAO). Pedido do usuário: conferir a publicação das listas de jurados
     // pela secretaria — tabela com as listas existentes dos 5 últimos anos. Tela: menu
@@ -6338,10 +6388,12 @@
     // botão "Pesquisar", árvore de classes com um rádio por nó e botão "Selecionar". Pode
     // estar num iframe ou no próprio documento — procura em todos os documentos
     // acessíveis a janela que tem o botão "Selecionar" e o título da pesquisa.
-    function janelaClassesProcessuais() {
+    // reTitulo: a janela de Assunto ("Pesquisa de Assuntos", lupa do Assunto Principal —
+    // ver Prisão em Flagrante) tem a mesma estrutura, só muda o título.
+    function janelaClassesProcessuais(reTitulo = /pesquisa\s+de\s+classes\s+processuais/i) {
         const rotuloBotao = (b) => (b.value || b.textContent || '').trim();
         for (const d of todosDocumentosAcessiveis()) {
-            if (!d.body || !/pesquisa\s+de\s+classes\s+processuais/i.test(d.body.textContent || '')) continue;
+            if (!d.body || !reTitulo.test(d.body.textContent || '')) continue;
             const botoes = [...d.querySelectorAll('input[type="button"], input[type="submit"], button')];
             const selecionar = botoes.find(b => /^selecionar$/i.test(rotuloBotao(b)));
             if (!selecionar) continue;
@@ -6408,7 +6460,8 @@
         codigo: '123', re: RE_CLASSE_AVERIGUACAO_PATERNIDADE, radio: radioClasseAveriguacaoPaternidade,
         tag: '[Projudi Averiguação Paternidade]', rotulo: '123 - Averiguação de Paternidade',
     }) {
-        const campo = form.querySelector('#descricaoClasseProcessual');
+        // campoId/janela opcionais: a mesma rotina serve à lupa do Assunto Principal.
+        const campo = form.querySelector('#' + (classe.campoId || 'descricaoClasseProcessual'));
         const lupa = campo && campo.parentElement ? campo.parentElement.querySelector('a.searchButton') : null;
         let tick = 0; let abriu = false; let pesquisouEm = -1; let selecionouEm = -1; let avisou = false;
         const passo = () => {
@@ -6423,7 +6476,7 @@
                 setTimeout(passo, 1000);
                 return;
             }
-            const janela = janelaClassesProcessuais();
+            const janela = classe.janela ? classe.janela() : janelaClassesProcessuais();
             if (!janela) {
                 // (Re)abre a lupa no início e a cada ~10s se a janela não aparecer.
                 if (lupa && (!abriu || tick % 20 === 0)) { abriu = true; lupa.click(); }
@@ -6443,6 +6496,61 @@
             setTimeout(passo, 500);
         };
         passo();
+    }
+
+    // Rádio do assunto na árvore da janela "Pesquisa de Assuntos": <input type="radio"
+    // name="idAssuntoSelecionado" value="7929"> (informado pelo usuário); pelo texto do
+    // nó ("7929 - Prisão em flagrante") só como reserva.
+    function radioAssuntoPrisaoFlagrante(janela) {
+        const docs = [janela.raiz.ownerDocument, ...todosDocumentosAcessiveis()];
+        for (const d of docs) {
+            const r = d.querySelector('input[type="radio"][name="idAssuntoSelecionado"][value="7929"]');
+            if (r) return r;
+        }
+        for (const d of docs) {
+            const r = [...d.querySelectorAll('input[type="radio"]')].find(x => /^\s*7929\s*-\s*pris[ãa]o\s+em\s+flagrante/i.test(textoDoRadio(x)));
+            if (r) return r;
+        }
+        return null;
+    }
+
+    // Busca Avançada (passo a passo pedido pelo usuário): Status — clique real em "Todos"
+    // para desmarcar (checkAllEnable) e depois só ATIVO (0), SUSPENSO OU SOBRESTADO (2) e
+    // EM INSTÂNCIA SUPERIOR (3); Assunto — lupa → "prisão em flagrante" → Pesquisar →
+    // rádio 7929 → Selecionar (rotina da Averiguação de Paternidade, com o campo/janela
+    // do Assunto); por fim, Pesquisar.
+    let pesquisaPrisaoFlagranteDisparada = false;
+    function preencherEPesquisarPrisaoFlagrante() {
+        const form = formularioBuscaAvancada();
+        if (!form || pesquisaPrisaoFlagranteDisparada) return;
+        pesquisaPrisaoFlagranteDisparada = true;
+        const tag = '[Projudi Prisão em Flagrante]';
+        const desejados = ['0', '2', '3'];
+        const status = [...form.querySelectorAll('input[name="idStatusSelecionados"]')];
+        const ajustarStatus = () => {
+            const todos = status.find(cb => cb.value === '-1');
+            if (todos && todos.checked) todos.click();
+            status.filter(cb => !desejados.includes(cb.value) && cb.checked).forEach(cb => cb.click());
+            status.filter(cb => desejados.includes(cb.value) && !cb.checked).forEach(cb => cb.click());
+        };
+        ajustarStatus();
+        logPainel(`${tag} status marcados: ${status.filter(cb => cb.checked).map(cb => cb.value).join(',') || '(nenhum)'}`);
+        selecionarClasseAveriguacaoPaternidade(form, () => {
+            if (store.getItem(AUTO_ESTADO) !== 'preenchendo_prisaoflagrante') return; // "Pular"/"Limpar" no meio
+            ajustarStatus();
+            store.setItem(AUTO_ESTADO, 'coletando_prisaoflagrante');
+            const btn = form.querySelector('#pesquisar') || form.querySelector('input[type="submit"]');
+            logPainel(`${tag} assunto selecionado ("${form.querySelector('#descricaoAssuntoPrincipal').value}") — clicando em Pesquisar em 1,5s`);
+            setTimeout(() => { if (btn && !btn.disabled) btn.click(); else form.submit(); }, 1500);
+        }, {
+            codigo: 'prisão em flagrante',
+            re: RE_ASSUNTO_PRISAO_FLAGRANTE,
+            radio: radioAssuntoPrisaoFlagrante,
+            campoId: 'descricaoAssuntoPrincipal',
+            janela: () => janelaClassesProcessuais(/pesquisa\s+de\s+assuntos/i),
+            tag,
+            rotulo: '7929 - Prisão em flagrante',
+        });
     }
 
     // Garante "Continuam Acolhidos/Internados" = Sim (rádio name="opcao",
@@ -11666,6 +11774,15 @@
                 montarTabela: (doc, dados, comIndice) => montarTabelaAveriguacaoPaternidade(doc, dados, comIndice),
             };
         }
+        if (cfg === CFG_PRISAO_FLAGRANTE) {
+            return {
+                rotulo: TITULO_PRISAO_FLAGRANTE,
+                // Lista (o máximo que cabe na folha) embutida no resumo — sem passo de
+                // tabela separado (ver secaoTemTabela).
+                montarResumo: (doc, dados, primeira, comIndice, rotuloBloco) => montarResumoPrisaoFlagrante(doc, dados, primeira, comIndice, rotuloBloco),
+                montarTabela: null,
+            };
+        }
         if (cfg === CFG_LISTAS_JURADOS) {
             return {
                 rotulo: TITULO_LISTAS_JURADOS,
@@ -12211,6 +12328,8 @@
         if (s.cfgOriginal === CFG_ANPP_ARQUIVADOS) return false;
         // Crianças sem Dados Protegidos: lista dentro do resumo, 1 folha (pedido do usuário).
         if (s.cfgOriginal === CFG_CRIANCAS_SEM_PROTECAO) return false;
+        // Assunto "Prisão em Flagrante": relatório em 1 folha (pedido do usuário).
+        if (s.cfgOriginal === CFG_PRISAO_FLAGRANTE) return false;
         // Suspensos (indeterminado), Suspensos com Prazo e Em Instância Recursal também
         // passaram a desenhar a tabela discriminada dentro do próprio resumo (mesmo
         // pedido do usuário acima) — sem página de tabela separada.
@@ -12476,6 +12595,7 @@
         const secaoPrisoes = secoes.find(s => s.cfgOriginal === CFG_PRISOES);
         const secaoCamposObrigatoriosVD = secoes.find(s => s.cfgOriginal === CFG_CAMPOS_OBRIGATORIOS_VD);
         const secaoAnppArquivados = secoes.find(s => s.cfgOriginal === CFG_ANPP_ARQUIVADOS);
+        const secaoPrisaoFlagrante = secoes.find(s => s.cfgOriginal === CFG_PRISAO_FLAGRANTE);
         const secaoFormularioRisco = secoes.find(s => s.cfgOriginal === CFG_FORMULARIO_RISCO);
         const secaoFonarSuspensas = secoes.find(s => s.cfgOriginal === CFG_FONAR_SUSPENSAS);
         const secaoCriancasSemProtecao = secoes.find(s => s.cfgOriginal === CFG_CRIANCAS_SEM_PROTECAO);
@@ -13132,6 +13252,18 @@
                 indicador: `${secaoAnppArquivados.dados.length} processo(s)`,
                 detalhamento: prejudicado ? `${prejudicado} · ${detalheAntigo}` : detalheAntigo,
                 situacaoLabel: prejudicado ? 'Não Encontrado' : '', corTexto: prejudicado ? COR.ambar : '', semSituacao: !prejudicado, cfgOriginal: CFG_ANPP_ARQUIVADOS,
+            });
+        }
+        // Assunto "Prisão em Flagrante" — logo depois de ANPPs Arquivados (mesma ordem de
+        // REPORTS_AUTOMACAO).
+        if (secaoPrisaoFlagrante) {
+            const prejudicado = prejudicadoInfo(CFG_PRISAO_FLAGRANTE);
+            const detalhe = 'Assunto 7929 · Ativo, Suspenso/Sobrestado ou Em Instância Superior';
+            itensOutros.push({
+                nome: TITULO_PRISAO_FLAGRANTE,
+                indicador: `${secaoPrisaoFlagrante.dados.length} processo(s)`,
+                detalhamento: prejudicado ? `${prejudicado} · ${detalhe}` : detalhe,
+                situacaoLabel: prejudicado ? 'Não Encontrado' : '', corTexto: prejudicado ? COR.ambar : '', semSituacao: !prejudicado, cfgOriginal: CFG_PRISAO_FLAGRANTE,
             });
         }
         // MPU sem Formulário Nacional de Avaliação de Risco — logo após Campos
@@ -16423,6 +16555,96 @@
         return pg;
     }
 
+    // ── PDF do Assunto "Prisão em Flagrante" ─────────────────────────────────────────
+    function gerarPDFPrisaoFlagrante(dados) {
+        const doc = novoDocPDF();
+        montarResumoPrisaoFlagrante(doc, dados, true, false);
+        baixarBlob(doc.output('blob'), `${CFG_PRISAO_FLAGRANTE.nomeArquivo}_${dataArquivo()}.pdf`);
+    }
+
+    // Pedido do usuário: relatório em 1 folha — card com o total centralizado, lista com
+    // o MÁXIMO de processos que cabe na folha e o card de observação ao final. Mesmo
+    // cálculo de montarResumoFormularioRisco: a altura das linhas varia (nº de partes),
+    // então é medida numa renderização de rascunho, não estimada.
+    function montarResumoPrisaoFlagrante(doc, dados, ehPrimeiraSecao, comIndice, rotuloBloco) {
+        if (!ehPrimeiraSecao) doc.addPage();
+        const r = dados || [];
+        const agora = new Date();
+        const pw = doc.internal.pageSize.getWidth();
+        const ph = doc.internal.pageSize.getHeight();
+        const m = 12;
+        const uw = pw - 2 * m;
+        const hoje = agora.toLocaleDateString('pt-BR');
+        const hora = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const rodape = () => desenharRodape(doc, TITULO_PRISAO_FLAGRANTE, `${hoje} ${hora}`, pw, ph, m, comIndice);
+
+        doc.setFillColor(...COR.azul); doc.rect(0, 0, pw, 3, 'F'); doc.setFont('PublicSans', 'bold'); doc.setFontSize(16); doc.setTextColor(...COR.tinta);
+        doc.text(TITULO_PRISAO_FLAGRANTE, m, m + 2);
+        const rotuloInfo = desenharRotuloBloco(doc, m, m + 8, rotuloBloco);
+        doc.setFont('PublicSans', 'normal'); doc.setFontSize(9); doc.setTextColor(...COR.tintaSec);
+        const subtitulo = `Assunto 7929 - Prisão em flagrante  •  Status: Ativo, Suspenso ou Sobrestado, Em Instância Superior  •  Extraído em ${hoje} às ${hora}`;
+        for (let tam = 9; tam > 6 && doc.getTextWidth(subtitulo) > uw; tam -= 0.25) doc.setFontSize(tam - 0.25);
+        doc.text(subtitulo, m, rotuloInfo.y);
+        const yLinha = rotuloInfo.y + 3.5;
+        doc.setDrawColor(...COR.azul); doc.setLineWidth(0.5); doc.line(m, yLinha, pw - m, yLinha);
+
+        const gap = 6;
+        const kY = yLinha + 7;
+        const kH = 28;
+        const kW = (uw - gap) / 2;
+        desenharCard(doc, m + (uw - kW) / 2, kY, kW, kH, 'Processos com o assunto "Prisão em Flagrante"', String(r.length),
+            ['Ativos, suspensos/sobrestados e em instância superior'], true, COR.azul, r.length ? COR.vermelho : undefined);
+
+        if (r.length > 0) {
+            const colunas = CFG_PRISAO_FLAGRANTE.pdf.colunas;
+            const corpo = r.map(d => {
+                const o = {};
+                colunas.forEach((c, i) => { o['k' + i] = String(c.get(d) ?? ''); });
+                return o;
+            });
+            const yTitulo = kY + kH + gap;
+            const opcoesTabela = (body, extra) => Object.assign({
+                columns: colunas.map((c, i) => ({ header: c.header, dataKey: 'k' + i })),
+                body,
+                startY: yTitulo + 8,
+                margin: { left: m, right: m, top: m, bottom: 14 },
+                theme: 'grid',
+                styles: { font: 'PublicSans', fontSize: 7.5, cellPadding: 1.6, textColor: COR.tintaSec,
+                          lineColor: COR.grade, lineWidth: 0.1, overflow: 'linebreak', valign: 'middle' },
+                headStyles: { fillColor: COR.azul, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 },
+                alternateRowStyles: { fillColor: COR.cartao },
+                columnStyles: columnStylesEscalados(colunas, uw),
+                rowPageBreak: 'avoid',
+            }, extra);
+            const alturaObs = medirAlturaCardObservacao(doc, uw, PARAGRAFOS_OBSERVACAO_PRISAO_FLAGRANTE);
+            const limiteTabela = ph - 14 - gap - alturaObs; // fundo máximo da última linha
+            const fundoLinha = [];
+            try {
+                const rascunho = novoDocPDF();
+                rascunho.autoTable(opcoesTabela(corpo.slice(0, 80), {
+                    didDrawCell: (data) => {
+                        if (data.section !== 'body' || data.pageNumber !== 1) return;
+                        fundoLinha[data.row.index] = Math.max(fundoLinha[data.row.index] || 0, data.cell.y + data.cell.height);
+                    },
+                }));
+            } catch (e) { /* sem rascunho: cai no mínimo de 5 abaixo */ }
+            let n = 0;
+            while (n < fundoLinha.length && fundoLinha[n] != null && fundoLinha[n] <= limiteTabela) n++;
+            if (!fundoLinha.length) n = Math.min(5, r.length);
+            n = Math.max(1, n);
+            tituloSecao(doc, m, yTitulo + 4, uw, r.length > n
+                ? `Lista dos Primeiros ${n} Processos (de ${r.length})`
+                : 'Lista dos processos');
+            doc.autoTable(opcoesTabela(corpo.slice(0, n), { didDrawPage: rodape }));
+            const yObs = doc.lastAutoTable.finalY + gap;
+            if (yObs + alturaObs <= ph - 14) {
+                desenharCardObservacao(doc, m, yObs, uw, alturaObs, 'Observação', PARAGRAFOS_OBSERVACAO_PRISAO_FLAGRANTE, COR.ambar);
+            }
+        }
+
+        rodape();
+    }
+
     // ── PDF de Listas de Jurados ────────────────────────────────────────────────────
     // Não é lista de processos (sem processo/data de pendência) — resumo dedicado: card
     // com o total + a tabela das listas (pedido do usuário), ano mais recente primeiro.
@@ -18416,6 +18638,9 @@
         // filtro "Classe Processual: 123 - Averiguação..." (o cabeçalho da tabela é o
         // genérico da busca). Antes de CFG_RETORNO: sem isto caía no fallback de Retorno.
         else if (CFG_AVERIGUACAO_PATERNIDADE.detecta(cab)) cfg = CFG_AVERIGUACAO_PATERNIDADE;
+        // Assunto "Prisão em Flagrante" — mesma tela de resultado, filtro "Assunto : 7929".
+        // Antes de CFG_RETORNO: sem isto caía no fallback de Retorno (visto no .mhtml).
+        else if (CFG_PRISAO_FLAGRANTE.detecta(cab)) cfg = CFG_PRISAO_FLAGRANTE;
         // Prisões ANTES de Acolhidos: mesma tela/form (buscaAcolhimento.do) — ver
         // telaBuscaPrisao; CFG_ACOLHIDOS.detecta casaria com a Busca por Prisão também.
         else if (CFG_PRISOES.detecta(cab)) cfg = CFG_PRISOES;
@@ -18943,7 +19168,7 @@
         if (navAlvo === 'habilitacoesadocao') return /infanciaJuventude\/casalHabilitadoAdocao\.do/i;
         if (navAlvo === 'acolhidos' || navAlvo === 'internados' || navAlvo === 'prisoesalimentos') return /infanciaJuventude\/buscaAcolhimento\.do/i;
         if (navAlvo === 'prisoes') return /infanciaJuventude\/buscaAcolhimento\.do/i;
-        if (navAlvo === 'averiguacaopaternidade') return /processo\/buscaProcesso\.do/i;
+        if (navAlvo === 'averiguacaopaternidade' || navAlvo === 'prisaoflagrante') return /processo\/buscaProcesso\.do/i;
         if (navAlvo === 'listasjurados') return /juri\/listaAnual\.do/i;
         if (navAlvo === 'monitoracaoexpiradas') return /buscaMonitoracaoEletronica\.do/i;
         // outroscumprimentos NÃO entra aqui (retorna null de propósito) — devolver /.*/
@@ -19867,6 +20092,18 @@
                 logPainelAviso('[Projudi Averiguação Paternidade] pesquisa voltou à tela de busca (sem resultados) — 0 registros, avançando');
                 store.setItem(CFG_AVERIGUACAO_PATERNIDADE.prefixo + 'coletado', '1');
                 avancarAutomacao(CFG_AVERIGUACAO_PATERNIDADE);
+                return;
+            }
+            // Assunto "Prisão em Flagrante" — mesmo esquema (ver preencherEPesquisarPrisaoFlagrante).
+            if (estadoAtual === 'preenchendo_prisaoflagrante') {
+                logPainel('▶ [Projudi Prisão em Flagrante] automação: Busca Avançada — assunto 7929, status Ativo/Suspenso/Instância Superior');
+                preencherEPesquisarPrisaoFlagrante();
+                return;
+            }
+            if (estadoAtual === 'coletando_prisaoflagrante' && !pesquisaPrisaoFlagranteDisparada) {
+                logPainelAviso('[Projudi Prisão em Flagrante] pesquisa voltou à tela de busca (sem resultados) — 0 registros, avançando');
+                store.setItem(CFG_PRISAO_FLAGRANTE.prefixo + 'coletado', '1');
+                avancarAutomacao(CFG_PRISAO_FLAGRANTE);
                 return;
             }
         }
@@ -21402,6 +21639,10 @@
         // análise oculta de cada processo ao final (ver CFG_ANPP_ARQUIVADOS). Último da
         // categoria Crime, abaixo de Campos Obrigatórios (VD) — pedido do usuário.
         { key: 'anpparquivados', cfg: CFG_ANPP_ARQUIVADOS, navAlvo: 'beneficiosmedidas', rotulo: 'ANPPs Arquivados com Medidas Ativas', curto: 'ANPP Arquivados', categoriaEspecifica: 'crime', precisaPreencher: true },
+        // Assunto Principal "7929 - Prisão em flagrante" (Ativo/Suspenso/Instância
+        // Superior) — Processos > Busca > Avançada (ver CFG_PRISAO_FLAGRANTE). Depois de
+        // ANPP Arquivados, antes das consultas de FONAR (sempre no fim da fila).
+        { key: 'prisaoflagrante', cfg: CFG_PRISAO_FLAGRANTE, navAlvo: 'prisaoflagrante', rotulo: TITULO_PRISAO_FLAGRANTE, rotuloChecklist: 'Assunto Prisão em Flagrante', curto: 'Assunto Prisão Flagrante', categoriaEspecifica: 'crime', precisaPreencher: true },
         // MPU (classe 1268) sem Formulário Nacional de Avaliação de Risco — consulta cada
         // processo da lista; sempre a ÚLTIMA etapa da automação, seja qual for a ordem no
         // painel (ver moverFormularioRiscoParaFimDaFila).
@@ -21904,6 +22145,8 @@
         // Relatórios/Estatísticas > "Crimes contra crianças e adolescentes" (o texto
         // exclui os links de ordenação/calendário da própria tela, de mesma URL base).
         else if (alvo === 'crimescriancas') link = acharLinkMenu(/relatorioCrimesContraCriancasAdolescentes\.do/i, /^crimes\s+contra\s+crian/i);
+        // Assunto "Prisão em Flagrante": Processos > Busca > Avançada (mesmo link).
+        else if (alvo === 'prisaoflagrante') link = acharLinkMenu(/processo\/buscaProcesso\.do/i, /^avan[çc]ada$/i);
         // "Reavaliação da Prisão Provisória" fica na mesma aba "Mesa do Escrivão
         // Criminal" de Prescrições/Sem Infração Penal — abre a aba aqui; o clique no
         // card em si (sem link, ver acharCardReavaliacaoPrisaoProvisoria) acontece em
