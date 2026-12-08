@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.86
+// @version      26.87
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -15659,26 +15659,28 @@
 
         const gap = 6;
         const kY = yLinha + 7;
-        const kH = 38; // 5 cards estreitos: título em até 3 linhas + até 5 linhas de texto
-        // Títulos sem caixa alta (pedido do usuário: cabem melhor nos 5 cards estreitos).
-        // 5 cards (pedido do usuário): consultados, com dados protegidos, sem proteção,
-        // não localizados (nome da listagem não achado na aba Partes e Outros) e em
-        // processo ARQUIVADO (opção 2 — fora do relatório, só o total aparece aqui).
-        // "Cadastros consultados" = soma dos outros 4 cards (pedido do usuário: inclui
-        // os arquivados). Todos vêm do mesmo resumo da coleta, para a soma sempre bater.
+        // Layout (pedido do usuário): card largo com o total de cadastros consultados e,
+        // abaixo, os 4 cards que o compõem — protegidos, sem proteção, não localizados
+        // (nome da listagem não achado na aba Partes e Outros) e em processo ARQUIVADO
+        // (opção 2 — fora do relatório). O total é a SOMA dos 4 (inclui os arquivados);
+        // todos vêm do mesmo resumo da coleta, para a soma sempre bater. Títulos sem
+        // caixa alta (pedido do usuário: cabem melhor nos cards estreitos).
         const totalCadastros = t.protegidos + t.semProtecao + t.naoVerificados + t.arquivados;
-        const kW = (uw - 4 * gap) / 5;
+        const kHTotal = 22;
+        desenharCard(doc, m, kY, uw, kHTotal, 'Cadastros consultados', String(totalCadastros), [], true, COR.azul, undefined, true);
+        const kY2 = kY + kHTotal + gap;
+        const kH = 32;
+        const kW = (uw - 3 * gap) / 4;
         const xCard = (i) => m + i * (kW + gap);
-        desenharCard(doc, xCard(0), kY, kW, kH, 'Cadastros consultados', String(totalCadastros), [], true, COR.azul, undefined, true);
-        desenharCard(doc, xCard(1), kY, kW, kH, 'Cadastros com dados protegidos', String(t.protegidos), [], true, COR.aqua, undefined, true);
-        desenharCard(doc, xCard(2), kY, kW, kH, 'Cadastros sem proteção de dados', String(t.semProtecao), [], true, COR.vermelho, t.semProtecao ? COR.vermelho : undefined, true);
-        desenharCard(doc, xCard(3), kY, kW, kH, 'Cadastros não localizados', String(t.naoVerificados),
-            t.naoVerificados ? ['Possível', 'inconsistência.', 'Conferir e', 'regularizar, se', 'necessário.'] : [], true, COR.ambar, t.naoVerificados ? COR.ambar : undefined, true);
-        desenharCard(doc, xCard(4), kY, kW, kH, 'Cadastros em processos arquivados', String(t.arquivados), ['Fora do relatório'], true, COR.muted, undefined, true);
+        desenharCard(doc, xCard(0), kY2, kW, kH, 'Cadastros com dados protegidos', String(t.protegidos), [], true, COR.aqua, undefined, true);
+        desenharCard(doc, xCard(1), kY2, kW, kH, 'Cadastros sem proteção de dados', String(t.semProtecao), [], true, COR.vermelho, t.semProtecao ? COR.vermelho : undefined, true);
+        desenharCard(doc, xCard(2), kY2, kW, kH, 'Cadastros não localizados', String(t.naoVerificados),
+            t.naoVerificados ? ['Possível inconsistência.', 'Conferir e regularizar,', 'se necessário.'] : [], true, COR.ambar, t.naoVerificados ? COR.ambar : undefined, true);
+        desenharCard(doc, xCard(3), kY2, kW, kH, 'Cadastros em processos arquivados', String(t.arquivados), ['Fora do relatório'], true, COR.muted, undefined, true);
 
         // Lista: o MÁXIMO de cadastros que cabe nesta folha deixando espaço para a
         // observação — altura das linhas medida num rascunho (ver montarResumoFormularioRisco).
-        let yObs = kY + kH + gap;
+        let yObs = kY2 + kH + gap;
         if (r.length > 0) {
             const colunas = cfg.pdf.colunas;
             const corpo = r.map(d => {
