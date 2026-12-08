@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.85
+// @version      26.86
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -9537,7 +9537,10 @@
         return t + '…';
     }
 
-    function desenharCard(doc, x, y, w, h, titulo, valor, subs, central, acento, corValor) {
+    // semCaixaAlta: título como escrito, sem forçar maiúsculas (cards estreitos — ganha
+    // espaço; pedido do usuário em Crianças sem Dados Protegidos).
+    function desenharCard(doc, x, y, w, h, titulo, valor, subs, central, acento, corValor, semCaixaAlta) {
+        const tituloCard = semCaixaAlta ? String(titulo) : String(titulo).toUpperCase();
         acento = acento || COR.azul;
         corValor = corValor || COR.tinta;
         doc.setDrawColor(...COR.grade); doc.setFillColor(...COR.cartao); doc.setLineWidth(0.2);
@@ -9561,7 +9564,7 @@
             // reais dos relatórios) é que a 3ª ganha reticências.
             const TITULO_MAX_LINHAS = 3;
             const ALTURA_LINHA_TITULO = 3.2;
-            const todasLinhasTitulo = doc.splitTextToSize(String(titulo).toUpperCase(), w - 8);
+            const todasLinhasTitulo = doc.splitTextToSize(tituloCard, w - 8);
             const linhasTitulo = todasLinhasTitulo.slice(0, TITULO_MAX_LINHAS);
             const ultima = linhasTitulo.length - 1;
             linhasTitulo[ultima] = todasLinhasTitulo.length > TITULO_MAX_LINHAS
@@ -9600,7 +9603,7 @@
 
         const px = x + 5;
         doc.setFont('PublicSans', 'bold'); doc.setFontSize(7.5); doc.setTextColor(...COR.muted);
-        doc.text(String(titulo).toUpperCase(), px, y + 6.5);
+        doc.text(tituloCard, px, y + 6.5);
         const grande = valor.length <= 13;
         doc.setFont('PublicSans', 'bold'); doc.setFontSize(grande ? 20 : 14); doc.setTextColor(...corValor);
         doc.text(textoTruncadoParaLargura(doc, valor, w - 8), px, y + (grande ? 16.5 : 15));
@@ -13165,7 +13168,7 @@
             const sem = secaoCriancasSemProtecao.dados.filter(d => d.situacao === 'Sem proteção').length;
             const naoVerif = secaoCriancasSemProtecao.dados.length - sem;
             const prejudicado = prejudicadoInfo(CFG_CRIANCAS_SEM_PROTECAO);
-            const detalhe = `${t.consultados} cadastro(s) consultado(s)` + (naoVerif ? ` · ${naoVerif} não verificado(s)` : '') + (t.arquivados ? ` · ${t.arquivados} arquivado(s) desconsiderado(s)` : '');
+            const detalhe = `${t.consultados + t.arquivados} cadastro(s) consultado(s)` + (naoVerif ? ` · ${naoVerif} não verificado(s)` : '') + (t.arquivados ? ` · ${t.arquivados} arquivado(s) desconsiderado(s)` : '');
             itensOutros.push({
                 nome: TITULO_CRIANCAS_SEM_PROTECAO,
                 indicador: `${sem} cadastro(s)`,
@@ -15642,7 +15645,6 @@
         const hoje = agora.toLocaleDateString('pt-BR');
         const hora = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
         const t = totaisCriancas(overrideUnidadesPDF);
-        const sem = r.filter(d => d.situacao === 'Sem proteção').length;
 
         doc.setFillColor(...COR.azul); doc.rect(0, 0, pw, 3, 'F'); doc.setFont('PublicSans', 'bold'); doc.setFontSize(16); doc.setTextColor(...COR.tinta);
         doc.text(titulo, m, m + 2);
@@ -15657,17 +15659,22 @@
 
         const gap = 6;
         const kY = yLinha + 7;
-        const kH = 32; // 4 cards estreitos: título em 2 linhas + até 3 linhas de texto
-        // 4 cards (pedido do usuário): consultados, sem proteção, "não verificados" (nome
-        // da listagem não achado na aba Partes e Outros) e cadastros em processo
-        // ARQUIVADO (opção 2 — ficam fora do relatório, só o total aparece aqui).
-        const kW = (uw - 3 * gap) / 4;
+        const kH = 38; // 5 cards estreitos: título em até 3 linhas + até 5 linhas de texto
+        // Títulos sem caixa alta (pedido do usuário: cabem melhor nos 5 cards estreitos).
+        // 5 cards (pedido do usuário): consultados, com dados protegidos, sem proteção,
+        // não localizados (nome da listagem não achado na aba Partes e Outros) e em
+        // processo ARQUIVADO (opção 2 — fora do relatório, só o total aparece aqui).
+        // "Cadastros consultados" = soma dos outros 4 cards (pedido do usuário: inclui
+        // os arquivados). Todos vêm do mesmo resumo da coleta, para a soma sempre bater.
+        const totalCadastros = t.protegidos + t.semProtecao + t.naoVerificados + t.arquivados;
+        const kW = (uw - 4 * gap) / 5;
         const xCard = (i) => m + i * (kW + gap);
-        desenharCard(doc, xCard(0), kY, kW, kH, 'Cadastros consultados', String(t.consultados), [`${t.protegidos} com dados protegidos`], true, COR.azul);
-        desenharCard(doc, xCard(1), kY, kW, kH, 'Cadastros sem proteção de dados', String(sem), [], true, COR.vermelho, sem ? COR.vermelho : undefined);
-        desenharCard(doc, xCard(2), kY, kW, kH, 'Cadastros não localizados', String(t.naoVerificados),
-            t.naoVerificados ? ['Possível inconsistência.', 'Conferir e regularizar,', 'se necessário.'] : [], true, COR.ambar, t.naoVerificados ? COR.ambar : undefined);
-        desenharCard(doc, xCard(3), kY, kW, kH, 'Cadastros em processos arquivados', String(t.arquivados), ['Fora do relatório'], true, COR.muted);
+        desenharCard(doc, xCard(0), kY, kW, kH, 'Cadastros consultados', String(totalCadastros), [], true, COR.azul, undefined, true);
+        desenharCard(doc, xCard(1), kY, kW, kH, 'Cadastros com dados protegidos', String(t.protegidos), [], true, COR.aqua, undefined, true);
+        desenharCard(doc, xCard(2), kY, kW, kH, 'Cadastros sem proteção de dados', String(t.semProtecao), [], true, COR.vermelho, t.semProtecao ? COR.vermelho : undefined, true);
+        desenharCard(doc, xCard(3), kY, kW, kH, 'Cadastros não localizados', String(t.naoVerificados),
+            t.naoVerificados ? ['Possível', 'inconsistência.', 'Conferir e', 'regularizar, se', 'necessário.'] : [], true, COR.ambar, t.naoVerificados ? COR.ambar : undefined, true);
+        desenharCard(doc, xCard(4), kY, kW, kH, 'Cadastros em processos arquivados', String(t.arquivados), ['Fora do relatório'], true, COR.muted, undefined, true);
 
         // Lista: o MÁXIMO de cadastros que cabe nesta folha deixando espaço para a
         // observação — altura das linhas medida num rascunho (ver montarResumoFormularioRisco).
