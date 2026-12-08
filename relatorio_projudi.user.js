@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.83
+// @version      26.84
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -15657,16 +15657,17 @@
 
         const gap = 6;
         const kY = yLinha + 7;
-        const kH = 28;
-        // 3 cards (pedido do usuário): os "não verificados" ganham card próprio, com nome
-        // que diz o que são (nome da listagem não achado na aba Partes e Outros).
-        const kW = (uw - 2 * gap) / 3;
-        const subConsultados = [`${t.protegidos} com dados protegidos`];
-        if (t.arquivados) subConsultados.push(`${t.arquivados} arquivados (fora do relatório)`);
-        desenharCard(doc, m, kY, kW, kH, 'Cadastros consultados', String(t.consultados), subConsultados, true, COR.azul);
-        desenharCard(doc, m + kW + gap, kY, kW, kH, 'Sem proteção de dados', String(sem), [], true, COR.vermelho, sem ? COR.vermelho : undefined);
-        desenharCard(doc, m + 2 * (kW + gap), kY, kW, kH, 'Nome não localizado no processo', String(t.naoVerificados),
-            t.naoVerificados ? ['Possível inconsistência.', 'Conferir e regularizar, se necessário.'] : [], true, COR.ambar, t.naoVerificados ? COR.ambar : undefined);
+        const kH = 32; // 4 cards estreitos: título em 2 linhas + até 3 linhas de texto
+        // 4 cards (pedido do usuário): consultados, sem proteção, "não verificados" (nome
+        // da listagem não achado na aba Partes e Outros) e cadastros em processo
+        // ARQUIVADO (opção 2 — ficam fora do relatório, só o total aparece aqui).
+        const kW = (uw - 3 * gap) / 4;
+        const xCard = (i) => m + i * (kW + gap);
+        desenharCard(doc, xCard(0), kY, kW, kH, 'Cadastros consultados', String(t.consultados), [`${t.protegidos} com dados protegidos`], true, COR.azul);
+        desenharCard(doc, xCard(1), kY, kW, kH, 'Sem proteção de dados', String(sem), [], true, COR.vermelho, sem ? COR.vermelho : undefined);
+        desenharCard(doc, xCard(2), kY, kW, kH, 'Nome não localizado no processo', String(t.naoVerificados),
+            t.naoVerificados ? ['Possível inconsistência.', 'Conferir e regularizar,', 'se necessário.'] : [], true, COR.ambar, t.naoVerificados ? COR.ambar : undefined);
+        desenharCard(doc, xCard(3), kY, kW, kH, 'Em processos arquivados', String(t.arquivados), ['Fora do relatório'], true, COR.muted);
 
         // Lista: o MÁXIMO de cadastros que cabe nesta folha deixando espaço para a
         // observação — altura das linhas medida num rascunho (ver montarResumoFormularioRisco).
