@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.81
+// @version      26.82
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -15658,12 +15658,14 @@
         const gap = 6;
         const kY = yLinha + 7;
         const kH = 28;
-        const kW = (uw - gap) / 2;
+        // 3 cards (pedido do usuário): os "não verificados" ganham card próprio, com nome
+        // que diz o que são (nome da listagem não achado na aba Partes e Outros).
+        const kW = (uw - 2 * gap) / 3;
         const subConsultados = [`${t.protegidos} com dados protegidos`];
-        if (t.naoVerificados) subConsultados.push(`${t.naoVerificados} não verificado(s)`);
-        if (t.arquivados) subConsultados.push(`${t.arquivados} em processo arquivado (fora do relatório)`);
+        if (t.arquivados) subConsultados.push(`${t.arquivados} arquivados (fora do relatório)`);
         desenharCard(doc, m, kY, kW, kH, 'Cadastros consultados', String(t.consultados), subConsultados, true, COR.azul);
         desenharCard(doc, m + kW + gap, kY, kW, kH, 'Sem proteção de dados', String(sem), [], true, COR.vermelho, sem ? COR.vermelho : undefined);
+        desenharCard(doc, m + 2 * (kW + gap), kY, kW, kH, 'Nome não localizado no processo', String(t.naoVerificados), [], true, COR.ambar, t.naoVerificados ? COR.ambar : undefined);
 
         // Lista: o MÁXIMO de cadastros que cabe nesta folha deixando espaço para a
         // observação — altura das linhas medida num rascunho (ver montarResumoFormularioRisco).
