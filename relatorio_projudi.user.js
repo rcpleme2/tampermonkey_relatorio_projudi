@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.90
+// @version      26.91
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -15815,7 +15815,7 @@
         desenharCard(doc, xCard(0), kY2, kW, kH, 'Cadastros com dados protegidos', String(t.protegidos), [], true, COR.aqua, undefined, true);
         desenharCard(doc, xCard(1), kY2, kW, kH, 'Cadastros sem proteção de dados', String(t.semProtecao), [], true, COR.vermelho, t.semProtecao ? COR.vermelho : undefined, true);
         desenharCard(doc, xCard(2), kY2, kW, kH, 'Cadastros não localizados', String(t.naoVerificados),
-            t.naoVerificados ? ['Possível inconsistência.', 'Conferir e regularizar,', 'se necessário.'] : [], true, COR.ambar, t.naoVerificados ? COR.ambar : undefined, true);
+            t.naoVerificados ? ['Sigilo absoluto.', 'Conferir e regularizar,', 'se necessário.'] : [], true, COR.ambar, t.naoVerificados ? COR.ambar : undefined, true);
         desenharCard(doc, xCard(3), kY2, kW, kH, 'Cadastros em processos arquivados', String(t.arquivados), ['Fora do relatório'], true, COR.muted, undefined, true);
 
         // Lista: o MÁXIMO de cadastros que cabe nesta folha deixando espaço para a
