@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.89
+// @version      26.90
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -8061,7 +8061,12 @@
     }
 
     // ── Método 2 (ver METODO_CRIANCAS) ──
+    // Na aba Partes e Outros a vítima pode vir como "NOME representado(a) por
+    // REPRESENTANTE (Protegida)" (relato do usuário: caía em "não localizado"). Vale só o
+    // nome ANTES de "representado(a) por"; a marca "(Protegida)" continua sendo
+    // procurada no texto inteiro do link (ver situacaoPartesProcessoNoDoc).
     const normalizarNomeParte = (t) => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+representad[oa]s?\b[\s\S]*$/i, '')
         .replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
 
     // Página de processo (HTML da consulta em segundo plano): 'arquivado'; senão o nome da
