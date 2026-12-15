@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.91
+// @version      26.92
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -11092,6 +11092,121 @@
         ].filter(b => b.itens.length);
         if (blocos.length) desenharGradeTabelas(doc, m, y, uw, blocos, ctx);
         ctx.rodapeAntesDeVirar();
+        if (estatisticasTM && estatisticasTM.dados && estatisticasTM.dados.length) {
+            montarAnalisadasMesAMesJuiz(doc, juiz, estatisticasTM.dados, rotuloBloco);
+        }
+    }
+
+    // Agrupa as conclusões ANALISADAS (dados do Tempo Médio) por mês da Dt. Análise.
+    // Os meses vêm do período pesquisado (projudi_tempomedio_periodo), não só dos meses
+    // que têm registro — mês sem nenhuma análise aparece com zero (senão some da série e
+    // a tendência engana). Sem período salvo, usa do 1º ao último mês com registro.
+    // Devolve [{rotulo:'MM/AAAA', label:'MM/AA', n, magistrado, assessoria, prioritarios,
+    // media}] em ordem cronológica; media = Dt.Envio -> Dt.Análise (diasConclusaoJuiz).
+    function analisadasPorMes(dados) {
+        const chaveDe = (ts) => { const d = new Date(ts); return d.getFullYear() * 12 + d.getMonth(); };
+        const mapa = new Map();
+        dados.forEach(d => {
+            const ts = parseDataBR(d.dtAnalise);
+            if (ts == null) return;
+            const k = chaveDe(ts);
+            if (!mapa.has(k)) mapa.set(k, []);
+            mapa.get(k).push(d);
+        });
+        if (!mapa.size) return [];
+        const per = desembrulharObjeto(store.getItem('projudi_tempomedio_periodo')) || {};
+        const tsIni = parseDataBR(per.ini), tsFim = parseDataBR(per.fim);
+        const chaves = [...mapa.keys()];
+        let kIni = Math.min(...chaves), kFim = Math.max(...chaves);
+        if (tsIni != null) kIni = Math.min(kIni, chaveDe(tsIni));
+        if (tsFim != null) kFim = Math.max(kFim, chaveDe(tsFim));
+        const meses = [];
+        for (let k = kIni; k <= kFim && meses.length < 132; k++) {
+            const lista = mapa.get(k) || [];
+            const mm = String(k % 12 + 1).padStart(2, '0');
+            const ano = Math.floor(k / 12);
+            const validos = lista.filter(d => d.diasConclusaoJuiz != null);
+            const magistrado = lista.filter(d => !temPreAnalise(d) || preAnaliseEhDoMagistrado(d)).length;
+            meses.push({
+                rotulo: `${mm}/${ano}`, label: `${mm}/${String(ano).slice(2)}`,
+                n: lista.length, magistrado, assessoria: lista.length - magistrado,
+                prioritarios: contarPrioritarios(lista),
+                media: validos.length ? validos.reduce((s, d) => s + d.diasConclusaoJuiz, 0) / validos.length : null,
+            });
+        }
+        return meses;
+    }
+
+    // Pedido do usuário (v26.92): além dos números condensados do período (cards
+    // "Atos Analisados no Período"/"Tempo Médio de Conclusão" em
+    // montarResumoJuizConclusoes), cada magistrado(a) ganha uma página com as conclusões
+    // analisadas MÊS A MÊS, separadamente: volume e tempo médio de conclusão por mês
+    // (séries) e a tabela mensal com a linha de total do período.
+    function montarAnalisadasMesAMesJuiz(doc, juiz, dados, rotuloBloco) {
+        const meses = analisadasPorMes(dados);
+        if (!meses.length) return;
+        const agora = new Date();
+        const pw = doc.internal.pageSize.getWidth();
+        const ph = doc.internal.pageSize.getHeight();
+        const m = 12;
+        const uw = pw - 2 * m;
+        const carimbo = `${agora.toLocaleDateString('pt-BR')} ${agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+        const titulo = 'Conclusões Analisadas Mês a Mês';
+        const fmtMedia = (v) => v == null ? '—' : v.toFixed(1).replace('.', ',');
+
+        doc.addPage();
+        let hy = m + 2;
+        doc.setFillColor(...COR.azul); doc.rect(0, 0, pw, 3, 'F');
+        doc.setFont('PublicSans', 'bold'); doc.setFontSize(16); doc.setTextColor(...COR.tinta);
+        doc.text(titulo, m, hy);
+        hy += 8;
+        doc.setFont('PublicSans', 'bold'); doc.setFontSize(11.5); doc.setTextColor(...COR.azul);
+        const linhasJuiz = doc.splitTextToSize(rotuloJuizComPapel(juiz) + (rotuloBloco ? ` — ${rotuloBloco}` : ''), uw);
+        doc.text(linhasJuiz, m, hy);
+        hy += linhasJuiz.length * 5.2 + 1.5;
+        doc.setFont('PublicSans', 'normal'); doc.setFontSize(9); doc.setTextColor(...COR.tintaSec);
+        doc.text(`${meses[0].rotulo} a ${meses[meses.length - 1].rotulo}  •  ${dados.length} conclusão(ões) analisada(s)  •  tempo médio = Dt. Envio até Dt. Análise`, m, hy);
+        hy += 3;
+        doc.setDrawColor(...COR.azul); doc.setLineWidth(0.5); doc.line(m, hy, pw - m, hy);
+
+        const alturaSerie = 48;
+        let y = hy + 4;
+        desenharSerieMensal(doc, m, y, uw, alturaSerie, 'Conclusões analisadas por mês', meses, 'n', (v) => String(v), COR.azul);
+        y += alturaSerie + 4;
+        desenharSerieMensal(doc, m, y, uw, alturaSerie, 'Tempo médio de conclusão por mês (dias)', meses, 'media', (v) => fmtMedia(v), COR.azul);
+        y += alturaSerie + 6;
+
+        const validos = dados.filter(d => d.diasConclusaoJuiz != null);
+        const mediaTotal = validos.length ? validos.reduce((s, d) => s + d.diasConclusaoJuiz, 0) / validos.length : null;
+        const totalMag = meses.reduce((s, x) => s + x.magistrado, 0);
+        tituloSecao(doc, m, y + 4, uw, 'Detalhamento mensal');
+        doc.autoTable({
+            ...estiloTabelaCompacta(m, uw),
+            startY: y + TITULO_TABELA_H,
+            columns: [
+                { header: 'Mês', dataKey: 'mes' },
+                { header: 'Analisadas', dataKey: 'n' },
+                { header: 'Pelo magistrado(a)', dataKey: 'mag' },
+                { header: 'Assessoria (pré-análise)', dataKey: 'ass' },
+                { header: 'Prioritárias', dataKey: 'prio' },
+                { header: 'Tempo médio (dias)', dataKey: 'media' },
+            ],
+            columnStyles: {
+                n: { halign: 'right' }, mag: { halign: 'right' }, ass: { halign: 'right' },
+                prio: { halign: 'right' }, media: { halign: 'right' },
+            },
+            body: meses.map(x => ({
+                mes: x.rotulo, n: String(x.n), mag: String(x.magistrado), ass: String(x.assessoria),
+                prio: String(x.prioritarios), media: fmtMedia(x.media),
+            })),
+            foot: [{
+                mes: 'Total do período', n: String(dados.length), mag: String(totalMag),
+                ass: String(dados.length - totalMag), prio: String(contarPrioritarios(dados)), media: fmtMedia(mediaTotal),
+            }],
+            footStyles: { fillColor: COR.cartao, textColor: COR.tinta, fontStyle: 'bold' },
+            showFoot: 'lastPage',
+            didDrawPage: () => desenharRodape(doc, titulo, carimbo, pw, ph, m, false),
+        });
     }
 
     function montarTabelaJuizConclusoes(doc, juiz, sub, now, link) {
@@ -12982,6 +13097,7 @@
                 });
                 return {
                     total: dadosDoJuiz.length, peloMagistrado, porOutros, periodo: periodoTxt,
+                    dados: dadosDoJuiz, // usado pela seção mês a mês (montarAnalisadasMesAMesJuiz)
                     media: mediaJuiz != null ? Math.round(mediaJuiz * 10) / 10 : null,
                 };
             };
@@ -18743,12 +18859,37 @@
     // grande (ex.: 1 ano de uma vez) deixa a pesquisa do Projudi lenta — em vez de um único
     // intervalo, cada opção dispara N pesquisas separadas, uma por mês completo (ver
     // mesesCompletos/prepararFilaMesesTempoMedio), acumulando tudo no mesmo relatório.
+    // Pedido do usuário (v26.92): mesmas opções do seletor de Tempo Médio de Juntadas
+    // (Último mês inteiro / 6 meses / Último ano / 3 anos) mais 18 e 24 meses — este
+    // seletor agora aparece também ao lado de Gabinete > Conclusões (ver
+    // htmlSeletorPeriodoTM), já que os dados ANALISADOS do Tempo Médio alimentam a
+    // seção "Conclusões analisadas mês a mês" de cada magistrado(a). Ids antigos
+    // ('1m'/'6m'/'1a'/'2a') mantidos para não invalidar valores já salvos.
     const PERIODOS_TEMPOMEDIO = [
-        { id: '1m',  rotulo: 'Último mês completo',          meses: 1 },
-        { id: '6m',  rotulo: 'Últimos 6 meses completos',    meses: 6 },
-        { id: '1a',  rotulo: 'Últimos 12 meses completos',   meses: 12 },
-        { id: '2a',  rotulo: 'Últimos 24 meses completos',   meses: 24 },
+        { id: '1m',  rotulo: 'Último mês inteiro', meses: 1 },
+        { id: '6m',  rotulo: 'Últimos 6 meses',    meses: 6 },
+        { id: '1a',  rotulo: 'Último ano',         meses: 12 },
+        { id: '18m', rotulo: 'Últimos 18 meses',   meses: 18 },
+        { id: '2a',  rotulo: 'Últimos 24 meses',   meses: 24 },
+        { id: '3a',  rotulo: 'Últimos 3 anos',     meses: 36 },
     ];
+
+    // <select> do período do Tempo Médio. Aparece em DOIS itens do painel (Cartório >
+    // Tempo Médio e Gabinete > Conclusões) — os dois controlam a MESMA coleta (Situação=
+    // Analisadas), por isso levam a classe sel-periodo-tm-sync e ficam sincronizados
+    // (ver ligarSeletoresPeriodoTM): mudar um muda o outro.
+    function htmlSeletorPeriodoTM(id, selecionado) {
+        return `<select id="${id}" class="sel-periodo sel-periodo-tm-sync" title="Conclusões analisadas: quantos meses completos buscar (sempre em pesquisas separadas por mês)">${
+            PERIODOS_TEMPOMEDIO.map(p => `<option value="${p.id}"${p.id === selecionado ? ' selected' : ''}>${p.rotulo}</option>`).join('')
+        }</select>`;
+    }
+    function ligarSeletoresPeriodoTM(raiz, aoMudar) {
+        const sels = [...raiz.querySelectorAll('.sel-periodo-tm-sync')];
+        sels.forEach(sel => sel.addEventListener('change', () => {
+            sels.forEach(outro => { if (outro !== sel) outro.value = sel.value; });
+            if (aoMudar) aoMudar(sel.value);
+        }));
+    }
 
     function formatarDataBR(d) {
         const dd = String(d.getDate()).padStart(2, '0');
@@ -21069,9 +21210,9 @@
         const periodoTmSalvo = store.getItem('projudi_auto_periodo_tm') || '1m';
         function linhaRelatorio(r, ehFilho) {
             const seletorPeriodo = r.key === 'tempomedio'
-                ? `<select id="projudi-mu-periodo-tm" class="sel-periodo">${
-                    PERIODOS_TEMPOMEDIO.map(p => `<option value="${p.id}"${p.id === periodoTmSalvo ? ' selected' : ''}>${p.rotulo}</option>`).join('')
-                  }</select>`
+                ? htmlSeletorPeriodoTM('projudi-mu-periodo-tm', periodoTmSalvo)
+                : r.key === 'conclusoes'
+                ? htmlSeletorPeriodoTM('projudi-mu-periodo-tm-gab', periodoTmSalvo)
                 : (r.key === 'tempomediojuntadas' ? htmlSeletorPeriodoTMJ('projudi-mu-periodo-tmj') : '');
             const classeItem = ehFilho ? 'pa-item pa-item-filho' : (r.subgrupo ? 'pa-item pa-item-sub' : 'pa-item');
             return `<label class="${classeItem}">
@@ -21299,10 +21440,8 @@
         painel.querySelector('#projudi-mu-rel-marcar').addEventListener('click', atualizarAvisoManual);
         painel.querySelector('#projudi-mu-rel-desmarcar').addEventListener('click', atualizarAvisoManual);
         atualizarAvisoManual();
-        const periodoTmSel = painel.querySelector('#projudi-mu-periodo-tm');
-        if (periodoTmSel) periodoTmSel.addEventListener('change', () => {
-            store.setItem('projudi_auto_periodo_tm', periodoTmSel.value);
-        });
+        const periodoTmSel = painel.querySelector('#projudi-mu-periodo-tm') || painel.querySelector('#projudi-mu-periodo-tm-gab');
+        ligarSeletoresPeriodoTM(painel, (v) => store.setItem('projudi_auto_periodo_tm', v));
 
         const periodoTmjSel = painel.querySelector('#projudi-mu-periodo-tmj');
         if (periodoTmjSel) periodoTmjSel.addEventListener('change', () => store.setItem(CHAVE_PERIODO_TMJ, periodoTmjSel.value));
@@ -22934,6 +23073,14 @@
     function iniciarAutomacao(fila, periodoTM) {
         fila = moverFormularioRiscoParaFimDaFila((fila || []).filter(k => relatorioPorChave(k)));
         if (!fila.length) { alert('Selecione ao menos um relatório para automatizar.'); return; }
+        // Pedido do usuário (v26.92): Gabinete > Conclusões traz também as conclusões
+        // ANALISADAS no período escolhido (mês a mês, por magistrado(a)) — esses dados vêm
+        // da coleta do Tempo Médio (Situação=Analisadas). Se Conclusões estiver marcado e
+        // Tempo Médio não, a coleta das analisadas entra logo depois de Conclusões.
+        if (fila.includes('conclusoes') && !fila.includes('tempomedio') && relatorioPorChave('tempomedio')) {
+            fila.splice(fila.indexOf('conclusoes') + 1, 0, 'tempomedio');
+            logPainel('[Projudi] Gabinete > Conclusões: incluindo a coleta das conclusões analisadas (Tempo Médio) no período escolhido');
+        }
         // Marca esta unidade/atuação como "coletada" pro mostrador do painel só AGORA,
         // que o usuário de fato clicou em Automatizar — não antes (ver
         // marcarUnidadeAutomatizada/CHAVE_UNIDADES_AUTOMATIZADAS).
@@ -23608,7 +23755,7 @@
         }
         // "Limpar" nunca é desabilitado — é o botão de resgate caso a automação trave
         // num estado intermediário (evita o usuário ficar sem forma de apagar e recomeçar).
-        painel.querySelectorAll('.pa-check, #pa-periodo-tm, #pa-periodo-tmj, #pa-marcar-tudo, #pa-desmarcar-tudo').forEach(el => {
+        painel.querySelectorAll('.pa-check, #pa-periodo-tm, #pa-periodo-tm-gab, #pa-periodo-tmj, #pa-marcar-tudo, #pa-desmarcar-tudo').forEach(el => {
             el.disabled = emCurso;
         });
 
@@ -23749,9 +23896,9 @@
         // relatorioMarcadoPorPadrao (a marcação persiste entre atuações/recargas).
         function linhaChecklistItem(r, ehFilho) {
             const seletorPeriodo = r.key === 'tempomedio'
-                ? `<select id="pa-periodo-tm" class="sel-periodo" title="Quantos meses completos buscar (sempre em pesquisas separadas por mês)">${
-                    PERIODOS_TEMPOMEDIO.map(p => `<option value="${p.id}"${p.id === '1m' ? ' selected' : ''}>${p.rotulo}</option>`).join('')
-                  }</select>`
+                ? htmlSeletorPeriodoTM('pa-periodo-tm', '1m')
+                : r.key === 'conclusoes'
+                ? htmlSeletorPeriodoTM('pa-periodo-tm-gab', '1m')
                 : (r.key === 'tempomediojuntadas' ? htmlSeletorPeriodoTMJ('pa-periodo-tmj') : '');
             const classeItem = ehFilho ? 'pa-item pa-item-filho' : (r.subgrupo ? 'pa-item pa-item-sub' : 'pa-item');
             return `
@@ -23890,13 +24037,14 @@
                 </div>
             </div>`;
         document.body.appendChild(painel);
+        ligarSeletoresPeriodoTM(painel);
         painel.querySelector('#pa-iniciar').onclick = async () => {
             // Pedido do usuário: tudo o que estiver marcado é buscado, nas duas abas
             // (Cível-Geral e Crime) — a aba ativa só decide o que aparece na tela.
             const fila = [...painel.querySelectorAll('.pa-check:checked')]
                 .map(c => c.dataset.key).filter(Boolean);
             // #pa-periodo-tm só existe quando o Tempo Médio está ativo em REPORTS_AUTOMACAO.
-            const periodoSelTM = painel.querySelector('#pa-periodo-tm');
+            const periodoSelTM = painel.querySelector('#pa-periodo-tm') || painel.querySelector('#pa-periodo-tm-gab');
             const periodoTM = periodoSelTM ? periodoSelTM.value : '1m';
             // Lido no momento do clique (mesmo motivo do período do Tempo Médio em
             // iniciarAutomacaoMultiUnidade) e usado em preencherEPesquisarTempoMedioJuntadas.
