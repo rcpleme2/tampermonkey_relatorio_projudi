@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.91
+// @version      26.92
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -970,6 +970,14 @@
         // Dedupe pelo registro inteiro (não por 'processo', que descartaria todas as
         // juntadas de um mesmo processo menos a primeira).
         chaveDuplicata: '*',
+        // ...mas só quando a coleta passar do total da busca ("N registro(s)
+        // encontrado(s)"). Bug relatado pelo usuário: o Projudi listou 16669 e o PDF
+        // mostrou 14016 — o Projudi lista linhas idênticas em todos os campos visíveis
+        // como registros distintos (ex.: "ATO CUMPRIDO PELA PARTE" gerado no mesmo
+        // segundo para várias partes), e o dedupe por '*' descartava 2653 delas. Linha
+        // idêntica não distingue juntada real de reload; o total da busca distingue.
+        // Ver deduplicarConformeCfg.
+        dedupeSoSeExcederTotal: true,
         nomeArquivo: 'tempo_medio_analise_juntadas_projudi',
         rotulos: { coletar: 'Extrair Tempo Médio de Juntadas', coletarMais: 'Extrair mais (Tempo Médio de Juntadas)', baixar: '⬇ Baixar Tempo Médio de Juntadas' },
         cabecalhos: ['Processo', 'Movimento', 'Movimentado Por', 'Data', 'Analisado Por', 'Analisado Em', 'Dias p/ Análise', 'Prioritário'],
@@ -8744,7 +8752,7 @@
             // relatório (ex.: reload de página no meio da coleta duplicando uma página).
             // Exceção: Tempo Médio — ali o mesmo processo pode legitimamente ir e voltar
             // à conclusão mais de uma vez no período (cada ida é um registro válido).
-            if (cfg !== CFG_TEMPOMEDIO) dados = removerProcessosDuplicados(dados, cfg.chaveDuplicata || 'processo');
+            if (cfg !== CFG_TEMPOMEDIO) dados = deduplicarConformeCfg(cfg, dados);
             return dados;
         }
 
@@ -21432,7 +21440,26 @@
             const legado = desembrulharArray(b);
             if (legado) dados = dados.concat(legado);
         }
-        return removerProcessosDuplicados(dados, campoDuplicata);
+        // null: devolve os dados brutos (o chamador deduplica — ver deduplicarConformeCfg).
+        return campoDuplicata === null ? dados : removerProcessosDuplicados(dados, campoDuplicata);
+    }
+
+    // Dedupe padrão do cfg (cfg.chaveDuplicata || 'processo'). Com
+    // cfg.dedupeSoSeExcederTotal, só deduplica se o nº coletado passar do total que o
+    // Projudi informou na busca (prefixo+'total_identificado', somado por unidade) — se
+    // não passou, não houve página repetida por reload e toda linha é registro real do
+    // Projudi, mesmo idêntica a outra. Sem total gravado, deduplica como antes.
+    function deduplicarConformeCfg(cfg, dados) {
+        const campo = cfg.chaveDuplicata || 'processo';
+        if (!cfg.dedupeSoSeExcederTotal) return removerProcessosDuplicados(dados, campo);
+        const chave = cfg.prefixo + 'total_identificado';
+        const porUnidade = somaPorUnidade(chave, dados, false);
+        const total = porUnidade != null ? porUnidade : parseInt(store.getItem(chave) || '', 10);
+        if (Number.isFinite(total) && total > 0 && dados.length <= total) {
+            logPainel(`[Projudi] deduplicarConformeCfg — ${dados.length} coletado(s) <= ${total} informado(s) pelo Projudi; sem dedupe (${cfg.prefixo})`);
+            return dados;
+        }
+        return removerProcessosDuplicados(dados, campo);
     }
 
     // Relatórios disponíveis para a automação, na ordem padrão de execução. 'precisaPreencher'
@@ -23050,7 +23077,7 @@
     // dois lugares.
     async function secoesColetadas() {
         const cfgs = REPORTS_AUTOMACAO.flatMap(r => cfgsDoRelatorio(r));
-        const secoes = await Promise.all(cfgs.map(async cfg => ({ dados: await lerDadosDe(cfg.prefixo, cfg.chaveDuplicata || 'processo'), cfg })));
+        const secoes = await Promise.all(cfgs.map(async cfg => ({ dados: deduplicarConformeCfg(cfg, await lerDadosDe(cfg.prefixo, null)), cfg })));
         // Processos Remetidos (CFG_PROCESSOS_REMETIDOS) não vira seção própria — pedido do
         // usuário: consolidar as duas buscas no KPI "Processo em remessa há mais tempo" de
         // Remessas em Aberto. Mescla os dados aqui (único lugar usado tanto pelo PDF quanto
