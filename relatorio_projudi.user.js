@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relatório Projudi (Cartório e Gabinete)
 // @namespace    https://projudi2.tjpr.jus.br/
-// @version      26.92
+// @version      26.93
 // @description  Automatiza a extração conjunta de Cartório e Gabinete no Projudi (Conclusões, Juntadas, Retorno, Paralisados, Remessas, Suspensos, Mandados, Audiências, Tempo Médio, Apreensões, Outros Cumprimentos, Processos Arquivados com Saldo...) e gera o Relatório para Correição Ordinária em PDF/Excel
 // @author       rcpleme2
 // @match        https://projudi2.tjpr.jus.br/projudi/*
@@ -11093,7 +11093,7 @@
         if (blocos.length) desenharGradeTabelas(doc, m, y, uw, blocos, ctx);
         ctx.rodapeAntesDeVirar();
         if (estatisticasTM && estatisticasTM.dados && estatisticasTM.dados.length) {
-            montarAnalisadasMesAMesJuiz(doc, juiz, estatisticasTM.dados, rotuloBloco);
+            montarAnalisadasMesAMes(doc, rotuloJuizComPapel(juiz) + (rotuloBloco ? ` — ${rotuloBloco}` : ''), estatisticasTM.dados);
         }
     }
 
@@ -11142,9 +11142,15 @@
     // montarResumoJuizConclusoes), cada magistrado(a) ganha uma página com as conclusões
     // analisadas MÊS A MÊS, separadamente: volume e tempo médio de conclusão por mês
     // (séries) e a tabela mensal com a linha de total do período.
-    function montarAnalisadasMesAMesJuiz(doc, juiz, dados, rotuloBloco) {
+    // Pedido do usuário (v26.93): a mesma página também para o GABINETE INTEIRO (todas
+    // as analisadas, de todos os magistrados), antes das páginas por magistrado(a) —
+    // nesse caso opts.porMagistrado acrescenta a tabela de participação de cada um no
+    // período. opts.primeira: não abre página nova (página 1 ainda livre, ver
+    // renderizarResumo em gerarPDFConjunto). Devolve true se desenhou algo.
+    function montarAnalisadasMesAMes(doc, subtitulo, dados, opts) {
+        opts = opts || {};
         const meses = analisadasPorMes(dados);
-        if (!meses.length) return;
+        if (!meses.length) return false;
         const agora = new Date();
         const pw = doc.internal.pageSize.getWidth();
         const ph = doc.internal.pageSize.getHeight();
@@ -11154,14 +11160,14 @@
         const titulo = 'Conclusões Analisadas Mês a Mês';
         const fmtMedia = (v) => v == null ? '—' : v.toFixed(1).replace('.', ',');
 
-        doc.addPage();
+        if (!opts.primeira) doc.addPage();
         let hy = m + 2;
         doc.setFillColor(...COR.azul); doc.rect(0, 0, pw, 3, 'F');
         doc.setFont('PublicSans', 'bold'); doc.setFontSize(16); doc.setTextColor(...COR.tinta);
         doc.text(titulo, m, hy);
         hy += 8;
         doc.setFont('PublicSans', 'bold'); doc.setFontSize(11.5); doc.setTextColor(...COR.azul);
-        const linhasJuiz = doc.splitTextToSize(rotuloJuizComPapel(juiz) + (rotuloBloco ? ` — ${rotuloBloco}` : ''), uw);
+        const linhasJuiz = doc.splitTextToSize(subtitulo, uw);
         doc.text(linhasJuiz, m, hy);
         hy += linhasJuiz.length * 5.2 + 1.5;
         doc.setFont('PublicSans', 'normal'); doc.setFontSize(9); doc.setTextColor(...COR.tintaSec);
@@ -11207,6 +11213,47 @@
             showFoot: 'lastPage',
             didDrawPage: () => desenharRodape(doc, titulo, carimbo, pw, ph, m, false),
         });
+        if (opts.porMagistrado) {
+            const porJuiz = new Map();
+            dados.forEach(d => {
+                const nome = (d.responsavel || '').trim() || '(não identificado)';
+                if (!porJuiz.has(nome)) porJuiz.set(nome, []);
+                porJuiz.get(nome).push(d);
+            });
+            const linhas = [...porJuiz.entries()].map(([nome, lista]) => {
+                const val = lista.filter(d => d.diasConclusaoJuiz != null);
+                const mag = lista.filter(d => !temPreAnalise(d) || preAnaliseEhDoMagistrado(d)).length;
+                return {
+                    nome, n: lista.length, mag, ass: lista.length - mag,
+                    media: val.length ? val.reduce((s, d) => s + d.diasConclusaoJuiz, 0) / val.length : null,
+                };
+            }).sort((a, b) => b.n - a.n);
+            let yM = doc.lastAutoTable.finalY + 8;
+            if (yM + medirTabela(Math.min(linhas.length, 4), true) > ph - 14) { doc.addPage(); yM = m + 2; }
+            tituloSecao(doc, m, yM + 4, uw, 'Participação por magistrado(a) no período');
+            doc.autoTable({
+                ...estiloTabelaCompacta(m, uw),
+                startY: yM + TITULO_TABELA_H,
+                columns: [
+                    { header: 'Magistrado(a)', dataKey: 'nome' },
+                    { header: 'Analisadas', dataKey: 'n' },
+                    { header: '% do gabinete', dataKey: 'pct' },
+                    { header: 'Pelo magistrado(a)', dataKey: 'mag' },
+                    { header: 'Assessoria (pré-análise)', dataKey: 'ass' },
+                    { header: 'Tempo médio (dias)', dataKey: 'media' },
+                ],
+                columnStyles: {
+                    nome: { cellWidth: uw * 0.32 }, n: { halign: 'right' }, pct: { halign: 'right' },
+                    mag: { halign: 'right' }, ass: { halign: 'right' }, media: { halign: 'right' },
+                },
+                body: linhas.map(l => ({
+                    nome: l.nome, n: String(l.n), pct: `${(l.n / dados.length * 100).toFixed(1).replace('.', ',')}%`,
+                    mag: String(l.mag), ass: String(l.ass), media: fmtMedia(l.media),
+                })),
+                didDrawPage: () => desenharRodape(doc, titulo, carimbo, pw, ph, m, false),
+            });
+        }
+        return true;
     }
 
     function montarTabelaJuizConclusoes(doc, juiz, sub, now, link) {
@@ -13097,7 +13144,7 @@
                 });
                 return {
                     total: dadosDoJuiz.length, peloMagistrado, porOutros, periodo: periodoTxt,
-                    dados: dadosDoJuiz, // usado pela seção mês a mês (montarAnalisadasMesAMesJuiz)
+                    dados: dadosDoJuiz, // usado pela seção mês a mês (montarAnalisadasMesAMes)
                     media: mediaJuiz != null ? Math.round(mediaJuiz * 10) / 10 : null,
                 };
             };
@@ -13657,6 +13704,21 @@
             // Gabinete/Conclusões SEMPRE por último (pedido do usuário) — depois de
             // Cartório e de outrasSecoes.
             let bmGabinete = null;
+            // Visão mensal do gabinete inteiro (v26.93) — todas as conclusões analisadas
+            // coletadas (Tempo Médio), de todos os magistrados, antes das páginas por
+            // magistrado(a). Só quando Conclusões entrou no PDF (mesmo critério do bloco
+            // Gabinete da capa) e há analisadas com Dt. Análise.
+            if ((gabinete.itens.length || gabinete.coletado) && secaoTempoMedio && secaoTempoMedio.dados.length) {
+                let desenhou = false;
+                const pgGeral = renderizarResumo((primeira) => {
+                    desenhou = montarAnalisadasMesAMes(doc, 'Gabinete — todos os magistrados', secaoTempoMedio.dados,
+                        { primeira, porMagistrado: true });
+                });
+                if (desenhou) {
+                    bmGabinete = doc.outline.add(null, 'Gabinete', { pageNumber: pgGeral });
+                    doc.outline.add(bmGabinete, 'Visão geral mês a mês', { pageNumber: pgGeral });
+                }
+            }
             gabinete.itens.forEach(info => {
                 const estatisticasTM = calcularEstatisticasTMJuiz(info.rotulo, null);
                 info._pgResumo = renderizarResumo(
